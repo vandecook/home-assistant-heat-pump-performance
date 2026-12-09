@@ -584,3 +584,73 @@ def reference_cop(outdoor_c: float, points: tuple[tuple[float, float], ...]) -> 
 
 # Stiebel Eltron LWZ 303 Integral, EN 14511, flow temperature 35 degC.
 LWZ303_REFERENCE_COP = ((-7.0, 2.7), (2.0, 3.3))
+
+
+# --- Cumulative counter guard ------------------------------------------------
+# A reading below the accepted baseline is either a glitch (e.g. a device that
+# reports 0 for a moment after a restart) or a real counter replacement/reset.
+# A glitch must never become the new baseline, because the next real reading
+# would then be booked as one huge increment. A replacement must eventually be
+# accepted, otherwise nothing is booked ever again.
+COUNTER_DECREASE_TOLERANCE_KWH = 1e-7
+COUNTER_RESET_CONFIRM_S = 3600.0
+ELECTRICAL_TOLERANCE_KWH = 1.0
+
+
+@dataclass
+class CounterGuard:
+    """Decide between glitch and replacement for one cumulative counter.
+
+    ``pending``: lower readings seen since ``since`` (first and latest value).
+    ``replaced``: the baseline that was given up by the last confirmed
+    replacement. If the counter later jumps back to it in one implausible step,
+    the "replacement" was a long glitch after all and is reverted.
+    """
+
+    confirm_s: float = COUNTER_RESET_CONFIRM_S
+    pending: dict[str, float] | None = None
+    replaced: dict[str, float] | None = None
+
+    def on_lower(self, value: float, now_ts: float) -> bool:
+        """Record a reading below the baseline; True once it is confirmed."""
+        if self.pending is None or value < self.pending["last"] - COUNTER_DECREASE_TOLERANCE_KWH:
+            self.pending = {"first": value, "last": value, "since": now_ts}
+        else:
+            self.pending["last"] = value
+        return self.is_confirmed(now_ts)
+
+    def is_confirmed(self, now_ts: float) -> bool:
+        return self.pending is not None and now_ts - self.pending["since"] >= self.confirm_s
+
+    def clear_pending(self) -> None:
+        self.pending = None
+
+    def confirm(self, old_baseline: float, now_ts: float) -> dict[str, float]:
+        """Accept the replacement; returns the pending window that led to it."""
+        window = dict(self.pending or {})
+        self.pending = None
+        self.replaced = {"old_baseline": old_baseline, "at": now_ts}
+        return window
+
+    def revert_baseline(self, value: float) -> float | None:
+        """Old baseline if ``value`` is back at it after a confirmed replacement."""
+        if self.replaced is None:
+            return None
+        old = self.replaced["old_baseline"]
+        if value >= old - COUNTER_DECREASE_TOLERANCE_KWH:
+            self.replaced = None
+            return old
+        return None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"pending": self.pending, "replaced": self.replaced}
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "CounterGuard":
+        guard = cls()
+        if isinstance(raw, dict):
+            pending = raw.get("pending")
+            replaced = raw.get("replaced")
+            guard.pending = dict(pending) if isinstance(pending, dict) else None
+            guard.replaced = dict(replaced) if isinstance(replaced, dict) else None
+        return guard

@@ -2,7 +2,7 @@
 
 **English** | [Deutsch](README.de.md)
 
-**Current version: 0.2.3**
+**Current version: 0.3.0**
 
 Repository: https://github.com/vandecook/home-assistant-heat-pump-performance
 
@@ -179,7 +179,9 @@ Every check is counted per reason and shown in the diagnostics.
 | Spread | \|supply − return\| above the limit (default 25 K) |
 | Power | \|power\| above maximum thermal power × safety factor |
 | Idle flow | flow below the minimum (default 0.1 m³/h): booked as 0 kW, not as an error |
-| Meter counter | decrease, or increase above what the hardware can deliver (spike filter) |
+| Meter counter (heat and electricity) | decrease, or increase above what the hardware can deliver (spike filter) |
+| Counter replacement | a lower reading is accepted as a new counter only after it stayed lower for 1 hour |
+| Unit | the source reports another energy/power unit than configured: not booked, repair issue |
 | Meter vs. calculation | a meter step far ahead of the calculated heat is rejected (only judged over windows without data gaps) |
 | Meter deviation | warning above 10 % between meter and calculation (needs ≥ 10 kWh) |
 | Defrost share | warning above 25 % of the delivered heat |
@@ -194,7 +196,19 @@ collected and evaluated once per second. The calculation is also evaluated every
 
 The spike filter for the heat meter uses a configurable maximum thermal output
 (default 12 kW), a safety factor (1.2) and a meter resolution allowance (1 kWh).
-Set the maximum to the real rated output of your heat pump.
+Set the maximum to the real rated output of your heat pump. The electrical meter
+and the auxiliary energy have the same spike filter with their own maximum
+electrical power (default 12 kW, 1 kWh allowance).
+
+**Counter drops and replacements.** A reading below the last accepted value is
+never taken as the new baseline right away: devices often report `0` for a moment
+after a restart, and the next real value would otherwise be booked as one huge
+step. Only if the counter stays lower for 1 hour is it treated as a replaced or
+reset meter: the baseline moves to the new value, the energy counted by the new
+meter in that hour is booked, a warning is logged and a repair issue is shown
+under **Settings > Repairs**. If the old counter level comes back in one step
+afterwards, the replacement is reverted. Short dropouts (`unavailable`) only turn
+`data_quality` to `invalid` after 5 minutes.
 
 **Diagnostic entities**
 
@@ -207,6 +221,12 @@ Set the maximum to the real rated output of your heat pump.
   value, previous value and delta, bucket totals per period, backfill status and a
   `calculation` block with effective thermal energy, calculated heat and defrost
   loss per period.
+
+The attributes of these two entities change with every sample and are therefore
+not written to the Recorder database (they are still visible in the UI). For a
+complete dump use **Settings > Devices & services > Heat Pump Performance > ⋮ >
+Download diagnostics**: configuration, inputs, plausibility and the stored state
+in one file.
 
 ## Entities
 
@@ -221,6 +241,8 @@ existing entity ID after a rename; the `unique_id` is based on the config entry)
 | `…_cop_gross`, `_daily`, `_monthly`, `_yearly` | COP on the complete electrical energy |
 | `…_cop_heating`, `…_cop_dhw`, `…_spf_heating_yearly`, `…_spf_dhw_yearly` | heating / DHW split |
 | `…_thermal_energy`, `…_electrical_energy` and `_daily` variants | accumulated energy |
+| `…_thermal_energy_yearly`, `…_electrical_energy_yearly` | energy of the current year (since 0.3.0; resets on January 1, or starts at the back-filled initial year start) |
+| `…_calc_thermal_energy_yearly` | calculated delivered heat of the current year (since 0.3.0) |
 | `…_calc_thermal_power` | signed thermal power in kW |
 | `…_calc_thermal_energy` | calculated delivered heat (lifetime total, never resets) |
 | `…_calc_thermal_energy_daily` | calculated delivered heat of today |
@@ -228,8 +250,13 @@ existing entity ID after a rename; the `unique_id` is based on the config entry)
 | `…_meter_deviation_daily` | today's heat meter energy vs. today's calculated heat in % (needs ≥ 10 kWh) |
 | `…_defrost_energy`, `…_defrost_count` | calculated defrost loss and detected cycles |
 | `…_cop_reference` | manufacturer COP at the current outdoor temperature (valid for 35 °C flow) |
-| `…_spike_count` | rejected heat meter spikes |
+| `…_spike_count` | rejected heat meter spikes; attributes also show rejected electrical readings and confirmed counter replacements |
 | `…_plausibility`, `…_input_diagnostics` | diagnostics (see above) |
+
+The `_daily` and `_yearly` energy sensors use `state_class: total` with
+`last_reset` at the start of the period, so the long-term statistics and the
+energy dashboard handle the reset correctly. The day, month and year also change
+at midnight when no input reports a new value.
 
 Ratio sensors also expose attributes such as `effective_thermal_energy_kwh`,
 `thermal_mode` and `gross_ratio`. `cop` in an entity ID is a compact technical
@@ -296,7 +323,8 @@ timestamped backup of the integration state is saved under `.storage` before
 anything is changed. Recorder history and long-term statistics are never rewritten.
 Back up Home Assistant before applying.
 
-Find the config entry ID in **Developer Tools > Template**:
+In the action UI, pick the instance from the list. For YAML, find the config
+entry ID in **Developer Tools > Template**:
 
 ```jinja2
 {{ config_entry_id('sensor.lwz303_hp_spf_lifetime') }}
@@ -337,26 +365,4 @@ reset time.
 
 ## Changelog
 
-- **0.2.3**: The diagnostic attributes of `…_plausibility` now contain
-  `integration_version`, `ha_version` and a `config` block (configured entities,
-  limits, defrost settings), so a copied dump is self-contained.
-- **0.2.2**: Defrost minimum duration default 60 s; tolerance for a late heat pump
-  signal; new setting to take the defrost count, duration and loss booking from the heat pump signal.
-- **0.2.0**: Self-calculated heat from flow and temperatures, signed power and
-  defrost detection, thermal modes, plausibility checks with diagnostic entity,
-  gross COP, heating/DHW split, manufacturer reference COP, outdoor temperature,
-  extended config and options flow, stored state migration.
-- **0.1.14**: Hassfest and HACS validation fixes (`services.yaml`,
-  `after_dependencies`, brand icon, manifest key order). No calculation changes.
-- **0.1.13**: Previous day/month, daily energy sensors, spike counter,
-  `reset_history` action.
-- **0.1.12**: Guarded `repair_thermal_balance` action (preview before apply).
-- **0.1.11**: Heat meter spike protection.
-- **0.1.9**: Net electrical energy accumulated per period; migration of older state.
-- **0.1.8**: All optional inputs can be removed again in the options flow.
-- **0.1.6**: Fixed optional selectors in the options flow.
-- **0.1.5**: `input_number` and `number` entities accepted as numeric inputs.
-- **0.1.4**: Input diagnostics show previous values and deltas; they persist
-  across restarts.
-- **0.1.3**: Input diagnostics entity.
-- **0.1.2**: Source entities and units editable in the options flow.
+See [CHANGELOG.md](CHANGELOG.md).

@@ -2,7 +2,7 @@
 
 [English](README.md) | **Deutsch**
 
-**Aktuelle Version: 0.2.3**
+**Aktuelle Version: 0.3.0**
 
 Repository: https://github.com/vandecook/home-assistant-heat-pump-performance
 
@@ -186,7 +186,9 @@ Jede Prüfung wird je Grund gezählt und in der Diagnose angezeigt.
 | Spreizung | \|Vorlauf − Rücklauf\| über dem Grenzwert (Standard 25 K) |
 | Leistung | \|Leistung\| über maximaler Wärmeleistung × Sicherheitsfaktor |
 | Leerlauf-Durchfluss | Durchfluss unter dem Minimum (Standard 0,1 m³/h): wird als 0 kW gebucht, kein Fehler |
-| Zählerstand | Rückgang oder Anstieg über dem, was die Hardware liefern kann (Spike-Filter) |
+| Zählerstand (Wärme und Strom) | Rückgang oder Anstieg über dem, was die Hardware liefern kann (Spike-Filter) |
+| Zählertausch | ein niedrigerer Wert wird erst als neuer Zähler übernommen, wenn er 1 Stunde lang niedriger bleibt |
+| Einheit | die Quelle meldet eine andere Energie-/Leistungseinheit als konfiguriert: wird nicht gebucht, Reparaturhinweis |
 | Zähler gegen Berechnung | Ein Zählerschritt weit vor der berechneten Wärme wird verworfen (nur über Fenster ohne Datenlücken beurteilt) |
 | Zähler-Abweichung | Warnung bei mehr als 10 % Abweichung zwischen Zähler und Berechnung (ab 10 kWh) |
 | Abtauanteil | Warnung bei mehr als 25 % der gelieferten Wärme |
@@ -203,7 +205,19 @@ bekannten Werten ausgewertet, damit ein konstanter Messwert weiter integriert.
 Der Spike-Filter für den Wärmemengenzähler nutzt eine konfigurierbare maximale
 Wärmeleistung (Standard 12 kW), einen Sicherheitsfaktor (1,2) und eine
 Zählerauflösung (1 kWh). Stelle das Maximum auf die tatsächliche Nennleistung
-deiner Wärmepumpe ein.
+deiner Wärmepumpe ein. Stromzähler und Hilfsenergie haben denselben Spike-Filter
+mit einer eigenen maximalen elektrischen Leistung (Standard 12 kW, 1 kWh Toleranz).
+
+**Zählerrückgänge und Zählertausch.** Ein Wert unter dem zuletzt akzeptierten wird
+nie sofort als neue Basis übernommen: Geräte melden nach einem Neustart oft kurz
+`0`, und der nächste echte Wert würde sonst als ein riesiger Schritt gebucht. Erst
+wenn der Zähler 1 Stunde lang niedriger bleibt, gilt er als getauscht oder
+zurückgesetzt: Die Basis springt auf den neuen Wert, die in dieser Stunde vom
+neuen Zähler gezählte Energie wird gebucht, eine Warnung landet im Log und unter
+**Einstellungen > Reparaturen** erscheint ein Hinweis. Springt der alte
+Zählerstand danach in einem Schritt zurück, wird der Tausch rückgängig gemacht.
+Kurze Ausfälle (`unavailable`) setzen `data_quality` erst nach 5 Minuten auf
+`invalid`.
 
 **Diagnose-Entitäten**
 
@@ -217,6 +231,12 @@ deiner Wärmepumpe ein.
   normiertem Wert, vorherigem Wert und Delta, Summen je Zeitraum, Backfill-Status
   und einem `calculation`-Block mit effektiver Wärmeenergie, berechneter Wärme und
   Abtauverlust je Zeitraum.
+
+Die Attribute dieser beiden Entitäten ändern sich mit jedem Messwert und werden
+deshalb nicht in die Recorder-Datenbank geschrieben (in der Oberfläche sind sie
+weiter sichtbar). Für einen vollständigen Dump: **Einstellungen > Geräte & Dienste
+> Heat Pump Performance > ⋮ > Diagnose herunterladen**. Die Datei enthält
+Konfiguration, Eingänge, Plausibilität und den gespeicherten Zustand.
 
 ## Entitäten
 
@@ -232,6 +252,8 @@ der Config-Entry-ID):
 | `…_cop_gross`, `_daily`, `_monthly`, `_yearly` | COP auf die gesamte elektrische Energie |
 | `…_cop_heating`, `…_cop_dhw`, `…_spf_heating_yearly`, `…_spf_dhw_yearly` | Aufteilung Heizen / Warmwasser |
 | `…_thermal_energy`, `…_electrical_energy` und `_daily`-Varianten | aufsummierte Energie |
+| `…_thermal_energy_yearly`, `…_electrical_energy_yearly` | Energie des laufenden Jahres (ab 0.3.0; beginnt am 1. Januar bzw. am Start des per Backfill gefüllten Anfangsjahres) |
+| `…_calc_thermal_energy_yearly` | berechnete gelieferte Wärme des laufenden Jahres (ab 0.3.0) |
 | `…_calc_thermal_power` | vorzeichenbehaftete Wärmeleistung in kW |
 | `…_calc_thermal_energy` | berechnete gelieferte Wärme (Gesamtsumme, wird nie zurückgesetzt) |
 | `…_calc_thermal_energy_daily` | berechnete gelieferte Wärme von heute |
@@ -239,8 +261,13 @@ der Config-Entry-ID):
 | `…_meter_deviation_daily` | Zähler-Wärme von heute gegen berechnete Wärme von heute in % (ab 10 kWh) |
 | `…_defrost_energy`, `…_defrost_count` | berechneter Abtauverlust und erkannte Vorgänge |
 | `…_cop_reference` | Hersteller-COP bei der aktuellen Außentemperatur (gilt für 35 °C Vorlauf) |
-| `…_spike_count` | verworfene Ausreißer des Wärmemengenzählers |
+| `…_spike_count` | verworfene Ausreißer des Wärmemengenzählers; die Attribute zeigen auch verworfene Stromzählerwerte und bestätigte Zählertausche |
 | `…_plausibility`, `…_input_diagnostics` | Diagnose (siehe oben) |
+
+Die Energie-Sensoren `_daily` und `_yearly` nutzen `state_class: total` mit
+`last_reset` am Periodenbeginn, damit Langzeitstatistik und Energie-Dashboard den
+Rücksprung richtig behandeln. Tag, Monat und Jahr wechseln um Mitternacht auch
+dann, wenn kein Eingang einen neuen Wert meldet.
 
 Die Arbeitszahl-Sensoren haben zusätzlich Attribute wie
 `effective_thermal_energy_kwh`, `thermal_mode` und `gross_ratio`. `cop` in einer
@@ -314,7 +341,8 @@ anwenden. Vor jeder Änderung wird unter `.storage` ein Backup des Zustands der
 Integration mit Zeitstempel gespeichert. Recorder-Historie und Langzeitstatistiken
 werden nie umgeschrieben. Mach vor dem Anwenden ein Backup von Home Assistant.
 
-Die Config-Entry-ID findest du unter **Entwicklerwerkzeuge > Template**:
+In der Aktions-Oberfläche wählst du die Instanz aus der Liste. Für YAML findest
+du die Config-Entry-ID unter **Entwicklerwerkzeuge > Template**:
 
 ```jinja2
 {{ config_entry_id('sensor.lwz303_hp_spf_lifetime') }}
@@ -356,30 +384,4 @@ ein Teiljahr, das zum Zeitpunkt des Resets beginnt.
 
 ## Änderungsverlauf
 
-- **0.2.3**: Die Diagnose-Attribute von `…_plausibility` enthalten jetzt
-  `integration_version`, `ha_version` und einen `config`-Block (konfigurierte
-  Entitäten, Grenzwerte, Abtau-Einstellungen).
-- **0.2.2**: Standard-Mindestdauer der Abtauerkennung 60 s; Toleranz für ein spätes
-  WP-Signal; neue Einstellung, um Abtauanzahl, -dauer und Verlustbuchung aus dem
-  Signal der Wärmepumpe zu nehmen.
-- **0.2.0**: Selbstberechnete Wärme aus Durchfluss und Temperaturen,
-  vorzeichenbehaftete Leistung und Abtauerkennung, Wärme-Modi,
-  Plausibilitätsprüfungen mit Diagnose-Entität, Brutto-COP, Aufteilung Heizen /
-  Warmwasser, Hersteller-Referenz-COP, Außentemperatur, erweiterter Config- und
-  Options-Flow, Migration des gespeicherten Zustands.
-- **0.1.14**: Hassfest- und HACS-Validierung (`services.yaml`,
-  `after_dependencies`, Brand-Icon, Reihenfolge in der Manifest-Datei). Keine
-  Änderungen an der Berechnung.
-- **0.1.13**: Vorheriger Tag/Monat, tägliche Energie-Sensoren, Ausreißerzähler,
-  Aktion `reset_history`.
-- **0.1.12**: Abgesicherte Aktion `repair_thermal_balance` (erst Vorschau, dann
-  anwenden).
-- **0.1.11**: Spike-Schutz für den Wärmemengenzähler.
-- **0.1.9**: Elektrische Netto-Energie je Zeitraum; Migration älterer Zustände.
-- **0.1.8**: Alle optionalen Eingänge lassen sich in den Optionen wieder entfernen.
-- **0.1.6**: Optionale Auswahlfelder im Options-Flow repariert.
-- **0.1.5**: `input_number` und `number` als numerische Eingänge möglich.
-- **0.1.4**: Eingangsdiagnose zeigt vorherige Werte und Deltas; sie bleiben über
-  Neustarts erhalten.
-- **0.1.3**: Entität für die Eingangsdiagnose.
-- **0.1.2**: Quell-Entitäten und Einheiten im Options-Flow änderbar.
+Siehe [CHANGELOG.md](CHANGELOG.md) (englisch).

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from functools import partial
 import json
 import logging
 from pathlib import Path
@@ -16,13 +17,18 @@ from homeassistant.core import Event, HomeAssistant, State
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
+    async_track_time_change,
     async_track_time_interval,
 )
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .calc import (
+    COUNTER_DECREASE_TOLERANCE_KWH,
+    ELECTRICAL_TOLERANCE_KWH,
     MAX_INPUT_AGE_S,
+    STATUS_COUNTER_DECREASE,
+    CounterGuard,
     STATUS_IDLE,
     STATUS_MISSING,
     STATUS_OK,
@@ -44,6 +50,7 @@ from .calc import (
     reference_cop,
 )
 from .const import (
+    DOMAIN,
     CONF_FLOW,
     CONF_FLOW_UNIT,
     CONF_MAX_DELTA_T,
@@ -119,6 +126,27 @@ def _integration_version() -> str:
 
 
 INTEGRATION_VERSION = _integration_version()
+
+# Config keys (entity, unit) of the cumulative energy inputs per role.
+_ENERGY_ROLE_KEYS = {
+    "thermal_energy": CONF_THERMAL_ENERGY,
+    "electrical_energy": CONF_ELECTRICAL_ENERGY,
+    "aux_energy": CONF_AUX_ENERGY,
+}
+_ENERGY_ROLE_UNIT_KEYS = {
+    "thermal_energy": CONF_THERMAL_ENERGY_UNIT,
+    "electrical_energy": CONF_ELECTRICAL_ENERGY_UNIT,
+    "aux_energy": CONF_AUX_ENERGY_UNIT,
+}
+# Units the runtime can convert; an input reporting another of these units
+# than configured is not booked (see _unit_matches).
+_KNOWN_UNITS = {"energy": {"Wh", "kWh", "MWh"}, "power": {"W", "kW"}}
+# A required source must stay unusable this long before quality is "invalid".
+QUALITY_GRACE_S = 300.0
+# Interval of the housekeeping timer (pending counter replacements, quality).
+PERIODIC_S = 300
+# Delay of the coalesced storage write after a change.
+SAVE_DELAY_S = 30.0
 
 _ROLE_KEYS = {
     "flow": CONF_FLOW,
@@ -203,6 +231,13 @@ class RuntimeState:
     accepted_at: dict[str, str] = field(default_factory=dict)
     rejected_thermal_count: int = 0
     rejected_thermal_last: dict[str, Any] = field(default_factory=dict)
+    # Rejected electrical/auxiliary increments (spikes and drops).
+    rejected_electrical_count: int = 0
+    rejected_electrical_last: dict[str, Any] = field(default_factory=dict)
+    # Last confirmed counter replacements (newest last, at most 10).
+    counter_replacements: list[dict[str, Any]] = field(default_factory=list)
+    # Inputs whose reported unit differs from the configured unit (not persisted).
+    unit_mismatch: dict[str, dict[str, Any]] = field(default_factory=dict)
     previous_day: dict[str, Any] = field(default_factory=dict)
     previous_month: dict[str, Any] = field(default_factory=dict)
     # Self-calculation (flow x delta T) and its plausibility bookkeeping.
@@ -245,6 +280,10 @@ class HeatPumpPerformanceRuntime:
         self._unsub_tick: Callable[[], None] | None = None
         self._eval_unsub: Callable[[], None] | None = None
         self._last_save_ts: float = 0.0
+        self._guards: dict[str, CounterGuard] = {}
+        self._unavailable_since: dict[str, float] = {}
+        self._issues: set[str] = set()
+        self._unsub_timers: list[Callable[[], None]] = []
 
     @property
     def defrost_from_heat_pump(self) -> bool:
@@ -253,6 +292,11 @@ class HeatPumpPerformanceRuntime:
             self.data.get(CONF_DEFROST_SOURCE) == DEFROST_SOURCE_HEAT_PUMP
             and bool(self.data.get(CONF_DEFROST_ACTIVE))
         )
+
+    @property
+    def calculated_defrost_cycles(self) -> int:
+        """Defrost cycles detected from the temperature difference."""
+        return self._defrost.count
 
     @property
     def defrost_count(self) -> int:
@@ -310,6 +354,10 @@ class HeatPumpPerformanceRuntime:
             self._unsub_tick = async_track_time_interval(
                 self.hass, self._async_calc_tick, timedelta(seconds=CALC_TICK_S)
             )
+        self._unsub_timers = [
+            async_track_time_change(self.hass, self._async_midnight, hour=0, minute=0, second=0),
+            async_track_time_interval(self.hass, self._async_periodic, timedelta(seconds=PERIODIC_S)),
+        ]
         await self._save()
 
     async def async_shutdown(self) -> None:
@@ -322,6 +370,9 @@ class HeatPumpPerformanceRuntime:
         if self._eval_unsub:
             self._eval_unsub()
             self._eval_unsub = None
+        for unsub in self._unsub_timers:
+            unsub()
+        self._unsub_timers = []
         await self._save()
 
     def add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
@@ -330,6 +381,14 @@ class HeatPumpPerformanceRuntime:
             if listener in self._listeners:
                 self._listeners.remove(listener)
         return remove
+
+    async def async_save_now(self) -> None:
+        """Persist immediately (used by the repair/reset services)."""
+        await self._save()
+
+    def notify(self) -> None:
+        """Push the current values to all entities."""
+        self._notify()
 
     def _notify(self) -> None:
         for listener in list(self._listeners):
@@ -368,14 +427,22 @@ class HeatPumpPerformanceRuntime:
             return
         value = _state_float(new_state)
         if value is None:
-            self.state.quality = QUALITY_INVALID
+            # Short dropouts are common; _refresh_quality only reports
+            # "invalid" once a required source stays unusable for a while.
+            self._refresh_quality()
             self._notify()
             return
+        self._unavailable_since.pop(entity_id, None)
 
         descriptor = self._input_descriptor(entity_id)
         if descriptor is None:
             return
         role, unit, kind = descriptor
+        if not self._unit_matches(entity_id, role, unit, kind, new_state):
+            # Never book a value whose scale is unknown (Wh vs kWh = factor 1000).
+            self._refresh_quality()
+            self._notify()
+            return
         normalized = _normalize_input(value, unit, kind)
         previous_diag = self.state.diagnostic_values.get(role)
         self.state.diagnostic_values[role] = normalized
@@ -387,76 +454,57 @@ class HeatPumpPerformanceRuntime:
         # Power inputs are diagnostic-only in development stage 1.
         if kind == "power":
             self._refresh_quality()
-            await self._save()
+            self._schedule_save()
             self._notify()
             return
 
         value_kwh = normalized
         previous = self.state.last_values.get(entity_id)
-        if role == "thermal_energy" and previous is not None:
-            last_time_raw = self.state.accepted_at.get(entity_id)
-            try:
-                last_time = datetime.fromisoformat(last_time_raw) if last_time_raw else now
-                elapsed_hours = max(0.0, (now - last_time).total_seconds() / 3600.0)
-            except (TypeError, ValueError):
-                elapsed_hours = 0.0
-            power = float(self.data.get(CONF_MAX_THERMAL_POWER, 12.0))
-            factor = float(self.data.get(CONF_THERMAL_SAFETY_FACTOR, 1.2))
-            resolution = float(self.data.get(CONF_THERMAL_RESOLUTION, 1.0))
+        guard = self._guard(role)
+
+        if previous is not None and value_kwh < previous - COUNTER_DECREASE_TOLERANCE_KWH:
+            # Glitch or counter replacement: never rebase on the first lower
+            # reading (see CounterGuard).
+            self._record_rejected(role, value_kwh, previous, value_kwh - previous, 0.0, STATUS_COUNTER_DECREASE, now)
+            if guard.on_lower(value_kwh, now.timestamp()):
+                self._confirm_counter_replacement(entity_id, role, value_kwh, previous, now)
+            else:
+                self.state.quality = QUALITY_INVALID
+            self._schedule_save()
+            self._notify()
+            return
+
+        if previous is not None:
+            guard.clear_pending()
             change = value_kwh - previous
-            reason, allowed = check_energy_increment(change, elapsed_hours, power, factor, resolution)
-            if reason == STATUS_OK and self.calc_enabled and change > 0:
-                # Second opinion: the meter may not run far ahead of the
-                # self-calculated heat (only judged over gap-free windows).
-                reason, calc_allowed = check_meter_against_calc(
-                    change,
-                    self.state.calc_heat_since_meter,
-                    resolution,
-                    self._calc_window_valid(now),
-                )
-                if reason != STATUS_OK:
-                    allowed = calc_allowed if calc_allowed is not None else allowed
-            if reason != STATUS_OK:
-                self.state.rejected_thermal_count += 1
-                self.state.rejected_thermal_last = {
-                    "value_kwh": value_kwh, "last_valid_kwh": previous,
-                    "delta_kwh": change, "allowed_delta_kwh": round(allowed, 6),
-                    "reason": reason,
-                    "calc_heat_since_meter_kwh": round(self.state.calc_heat_since_meter, 4),
-                    "timestamp": now.isoformat(),
-                }
-                self.state.increment_stats.record_reject(
-                    now.timestamp(), reason, {"delta_kwh": change}
-                )
-                # Preserve accepted baseline and time; never book a rejected reading.
-                self._refresh_quality()
-                await self._save()
-                self._notify()
-                return
             if change > 0:
-                self.state.increment_stats.record_ok(now.timestamp())
+                reason, allowed = self._check_increment(role, change, self._elapsed_hours(entity_id, now), now)
+                if reason != STATUS_OK:
+                    old_baseline = guard.revert_baseline(value_kwh)
+                    if old_baseline is not None:
+                        # The confirmed "replacement" was a long glitch: the
+                        # counter is back at its old level. Rebase, book nothing.
+                        self._revert_counter_replacement(entity_id, role, value_kwh, old_baseline, now)
+                    else:
+                        # Preserve accepted baseline and time; never book a rejected reading.
+                        self._record_rejected(role, value_kwh, previous, change, allowed, reason, now)
+                    self._refresh_quality()
+                    self._schedule_save()
+                    self._notify()
+                    return
+                if role == "thermal_energy":
+                    self.state.increment_stats.record_ok(now.timestamp())
         self.state.last_values[entity_id] = value_kwh
         self.state.accepted_at[entity_id] = now.isoformat()
 
-        if previous is None:
-            self._refresh_quality()
-            await self._save()
-            self._notify()
-            return
-        if value_kwh < previous:
-            # Counter reset/replacement: rebase without adding a negative delta.
-            self.state.quality = QUALITY_INVALID
-            await self._save()
-            self._notify()
-            return
+        delta = 0.0 if previous is None else value_kwh - previous
+        if delta > 0:
+            self._book_meter_delta(role, delta, now)
+        self._refresh_quality()
+        self._schedule_save()
+        self._notify()
 
-        delta = value_kwh - previous
-        if delta == 0:
-            self._refresh_quality()
-            await self._save()
-            self._notify()
-            return
-
+    def _book_meter_delta(self, role: str, delta: float, now: datetime) -> None:
         bucket_role = {
             "thermal_energy": "thermal",
             "electrical_energy": "electrical",
@@ -465,8 +513,145 @@ class HeatPumpPerformanceRuntime:
         self._apply_delta(bucket_role, delta, now)
         if bucket_role == "thermal":
             self._pair_meter_with_calc(delta, now)
+
+    def _elapsed_hours(self, entity_id: str, now: datetime) -> float:
+        last_time_raw = self.state.accepted_at.get(entity_id)
+        try:
+            last_time = datetime.fromisoformat(last_time_raw) if last_time_raw else now
+            return max(0.0, (now - last_time).total_seconds() / 3600.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _check_increment(self, role: str, change: float, elapsed_hours: float, now: datetime) -> tuple[str, float]:
+        """Plausibility of a positive counter increment for any energy input."""
+        factor = float(self.data.get(CONF_THERMAL_SAFETY_FACTOR, 1.2))
+        if role != "thermal_energy":
+            # Electrical and auxiliary energy: limited by the maximum electrical
+            # power. Without it, a single spike would be booked for good.
+            power = float(self.data.get(CONF_MAX_ELECTRICAL_POWER) or self.data.get(CONF_MAX_THERMAL_POWER, 12.0))
+            return check_energy_increment(change, elapsed_hours, power, factor, ELECTRICAL_TOLERANCE_KWH)
+        power = float(self.data.get(CONF_MAX_THERMAL_POWER, 12.0))
+        resolution = float(self.data.get(CONF_THERMAL_RESOLUTION, 1.0))
+        reason, allowed = check_energy_increment(change, elapsed_hours, power, factor, resolution)
+        if reason == STATUS_OK and self.calc_enabled:
+            # Second opinion: the meter may not run far ahead of the
+            # self-calculated heat (only judged over gap-free windows).
+            reason, calc_allowed = check_meter_against_calc(
+                change,
+                self.state.calc_heat_since_meter,
+                resolution,
+                self._calc_window_valid(now),
+            )
+            if reason != STATUS_OK:
+                allowed = calc_allowed if calc_allowed is not None else allowed
+        return reason, allowed
+
+    def _record_rejected(
+        self, role: str, value_kwh: float, previous: float, change: float,
+        allowed: float, reason: str, now: datetime,
+    ) -> None:
+        info = {
+            "value_kwh": value_kwh, "last_valid_kwh": previous,
+            "delta_kwh": change, "allowed_delta_kwh": round(allowed, 6),
+            "reason": reason,
+            "timestamp": now.isoformat(),
+        }
+        if role == "thermal_energy":
+            info["calc_heat_since_meter_kwh"] = round(self.state.calc_heat_since_meter, 4)
+            self.state.rejected_thermal_count += 1
+            self.state.rejected_thermal_last = info
+            self.state.increment_stats.record_reject(now.timestamp(), reason, {"delta_kwh": change})
+        else:
+            info["role"] = role
+            self.state.rejected_electrical_count += 1
+            self.state.rejected_electrical_last = info
+
+    def _guard(self, role: str) -> CounterGuard:
+        guard = self._guards.get(role)
+        if guard is None:
+            guard = self._guards[role] = CounterGuard()
+        return guard
+
+    def _confirm_counter_replacement(
+        self, entity_id: str, role: str, value_kwh: float, previous: float, now: datetime,
+    ) -> None:
+        """Accept a sustained lower reading as a new counter (meter swap/reset)."""
+        guard = self._guard(role)
+        window = guard.confirm(previous, now.timestamp())
+        self.state.last_values[entity_id] = value_kwh
+        self.state.accepted_at[entity_id] = now.isoformat()
+        # Energy counted by the new meter while the replacement was pending.
+        first = window.get("first")
+        since = window.get("since")
+        booked = 0.0
+        if first is not None and since is not None and value_kwh > first:
+            change = value_kwh - first
+            elapsed = max(0.0, now.timestamp() - since) / 3600.0
+            reason, _allowed = self._check_increment(role, change, elapsed, now)
+            if reason == STATUS_OK:
+                self._book_meter_delta(role, change, now)
+                booked = change
+        _LOGGER.warning(
+            "%s: counter %s (%s) dropped from %.3f to %.3f kWh and stayed there; "
+            "treated as counter replacement and rebased (booked %.3f kWh since the drop)",
+            self.entry.data.get("name"), entity_id, role, previous, value_kwh, booked,
+        )
+        self.state.counter_replacements.append({
+            "role": role, "entity_id": entity_id, "old_kwh": previous,
+            "new_kwh": value_kwh, "at": now.isoformat(),
+        })
+        del self.state.counter_replacements[:-10]
+        self._create_issue(
+            f"counter_replaced_{role}", "counter_replaced",
+            {"entity_id": entity_id, "old": f"{previous:.3f}", "new": f"{value_kwh:.3f}"},
+        )
         self._refresh_quality()
-        await self._save()
+
+    def _revert_counter_replacement(
+        self, entity_id: str, role: str, value_kwh: float, old_baseline: float, now: datetime,
+    ) -> None:
+        _LOGGER.warning(
+            "%s: counter %s (%s) is back at %.3f kWh (old level %.3f kWh); "
+            "the earlier counter replacement was a long dropout and is reverted",
+            self.entry.data.get("name"), entity_id, role, value_kwh, old_baseline,
+        )
+        self.state.last_values[entity_id] = value_kwh
+        self.state.accepted_at[entity_id] = now.isoformat()
+        self._delete_issue(f"counter_replaced_{role}")
+
+    async def _async_periodic(self, _now: datetime) -> None:
+        """Confirm pending counter replacements and refresh time-based state.
+
+        A replaced meter may not change for hours (heat pump idle), so no state
+        change event would ever confirm it.
+        """
+        now = dt_util.now()
+        self._roll_periods(now)
+        for role, guard in list(self._guards.items()):
+            if not guard.is_confirmed(now.timestamp()):
+                continue
+            key = _ENERGY_ROLE_KEYS.get(role)
+            entity_id = self.data.get(key) if key else None
+            if not entity_id:
+                guard.clear_pending()
+                continue
+            previous = self.state.last_values.get(entity_id)
+            value = _state_float(self.hass.states.get(entity_id))
+            if previous is None or value is None:
+                continue
+            value_kwh = _energy_to_kwh(value, self.data.get(_ENERGY_ROLE_UNIT_KEYS[role], "kWh"))
+            if value_kwh < previous - COUNTER_DECREASE_TOLERANCE_KWH:
+                self._confirm_counter_replacement(entity_id, role, value_kwh, previous, now)
+            else:
+                guard.clear_pending()
+        self._refresh_quality()
+        self._schedule_save()
+        self._notify()
+
+    async def _async_midnight(self, _now: datetime) -> None:
+        """Start the new day/month/year even if no input changes at midnight."""
+        self._roll_periods(dt_util.now())
+        self._schedule_save()
         self._notify()
 
     def _buckets_for(self, now: datetime) -> list[Bucket]:
@@ -865,6 +1050,7 @@ class HeatPumpPerformanceRuntime:
             return
         self.state.last_values.clear()
         self.state.accepted_at.clear()
+        self._guards.clear()
         self.state.source_signature = signature
         self.state.quality = QUALITY_WAITING
 
@@ -939,12 +1125,29 @@ class HeatPumpPerformanceRuntime:
         if self.data.get(CONF_AUX_ENERGY):
             required.append((CONF_AUX_ENERGY, "aux_energy"))
 
+        now_ts = dt_util.now().timestamp()
+        unusable_in_grace = False
         for entity_key, _role in required:
             entity_id = self.data.get(entity_key)
             state = self.hass.states.get(entity_id) if entity_id else None
             if _state_float(state) is None:
-                self.state.quality = QUALITY_INVALID
-                return
+                since = self._unavailable_since.setdefault(entity_id, now_ts)
+                if now_ts - since >= QUALITY_GRACE_S:
+                    self.state.quality = QUALITY_INVALID
+                    return
+                unusable_in_grace = True
+            elif entity_id:
+                self._unavailable_since.pop(entity_id, None)
+        if unusable_in_grace:
+            # Short dropout: keep the last quality until the grace time is over
+            # (the periodic timer re-evaluates).
+            return
+        if self.state.unit_mismatch or any(
+            guard.pending is not None for role, guard in self._guards.items()
+            if any(role == r for _, r in required)
+        ):
+            self.state.quality = QUALITY_INVALID
+            return
 
         # A freshly initialized source has a valid current value, but no previous
         # sample yet. This is not invalid data; it is simply not enough to form
@@ -1060,6 +1263,9 @@ class HeatPumpPerformanceRuntime:
             if not raw:
                 return
             d = date.fromisoformat(str(raw))
+            if d.year != now.year:
+                # A partial start date only applies to the year it lies in.
+                return
             start_local = datetime.combine(d, time.min, tzinfo=now.tzinfo)
         if start_local >= now:
             return
@@ -1133,17 +1339,19 @@ class HeatPumpPerformanceRuntime:
         end_utc = min(dt_util.utcnow(), start_utc + timedelta(days=1))
         recorder = get_instance(self.hass)
         result = await recorder.async_add_executor_job(
-            get_significant_states,
-            self.hass,
-            start_utc,
-            end_utc,
-            [entity_id],
-            None,
-            True,
-            False,
-            False,
-            True,
-            False,
+            partial(
+                get_significant_states,
+                self.hass,
+                start_utc,
+                end_utc,
+                [entity_id],
+                filters=None,
+                include_start_time_state=True,
+                significant_changes_only=False,
+                minimal_response=False,
+                no_attributes=True,
+                compressed_state_format=False,
+            )
         )
         for state in result.get(entity_id, []):
             value = _state_float(state if isinstance(state, State) else None)
@@ -1175,9 +1383,10 @@ class HeatPumpPerformanceRuntime:
         if self.state.year_key != year_key:
             self.state.year_key = year_key
             # Only the first configured year can be partial/backfilled. Following
-            # calendar years always start on Jan 1.
+            # calendar years always start on Jan 1. The backfill flag is left
+            # alone on purpose: re-arming it here made the next restart
+            # back-fill the new year from the original (last year's) start date.
             self.state.yearly = Bucket(start=datetime(now.year, 1, 1, tzinfo=now.tzinfo).isoformat())
-            self.state.history_backfill_attempted = False
 
         season_key = self._heating_season_key(now)
         if season_key != self.state.season_key:
@@ -1298,6 +1507,10 @@ class HeatPumpPerformanceRuntime:
             "accepted_at": self.state.accepted_at,
             "rejected_thermal_count": self.state.rejected_thermal_count,
             "rejected_thermal_last": self.state.rejected_thermal_last,
+            "rejected_electrical_count": self.state.rejected_electrical_count,
+            "rejected_electrical_last": self.state.rejected_electrical_last,
+            "counter_replacements": self.state.counter_replacements,
+            "counter_guards": {role: guard.to_dict() for role, guard in self._guards.items()},
             "previous_day": self.state.previous_day,
             "previous_month": self.state.previous_month,
             "calc": {
@@ -1348,6 +1561,13 @@ class HeatPumpPerformanceRuntime:
         self.state.accepted_at = dict(data.get("accepted_at", {}))
         self.state.rejected_thermal_count = int(data.get("rejected_thermal_count", 0))
         self.state.rejected_thermal_last = dict(data.get("rejected_thermal_last", {}))
+        self.state.rejected_electrical_count = int(data.get("rejected_electrical_count", 0) or 0)
+        self.state.rejected_electrical_last = dict(data.get("rejected_electrical_last", {}) or {})
+        self.state.counter_replacements = list(data.get("counter_replacements", []) or [])
+        self._guards = {
+            role: CounterGuard.from_dict(raw)
+            for role, raw in (data.get("counter_guards") or {}).items()
+        }
         self.state.previous_day = dict(data.get("previous_day", {}))
         self.state.previous_month = dict(data.get("previous_month", {}))
         calc = dict(data.get("calc", {}) or {})
@@ -1365,6 +1585,68 @@ class HeatPumpPerformanceRuntime:
     async def _save(self) -> None:
         self._last_save_ts = dt_util.now().timestamp()
         await self.store.async_save(self.snapshot())
+
+    def _schedule_save(self) -> None:
+        """Coalesce frequent changes into one storage write every SAVE_DELAY_S.
+
+        Home Assistant flushes a pending delayed write on shutdown; unload
+        saves immediately in async_shutdown.
+        """
+        self._last_save_ts = dt_util.now().timestamp()
+        self.store.async_delay_save(self.snapshot, SAVE_DELAY_S)
+
+    # --- Repair issues ---------------------------------------------------
+    def _issue_id(self, key: str) -> str:
+        return f"{self.entry.entry_id}_{key}"
+
+    def _create_issue(self, key: str, translation_key: str, placeholders: dict[str, str]) -> None:
+        issue_id = self._issue_id(key)
+        self._issues.add(issue_id)
+        try:
+            from homeassistant.helpers import issue_registry as ir
+        except ImportError:  # pragma: no cover - minimal test stand-ins
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=translation_key,
+            translation_placeholders={"name": str(self.data.get("name", "")), **placeholders},
+        )
+
+    def _delete_issue(self, key: str) -> None:
+        issue_id = self._issue_id(key)
+        if issue_id not in self._issues:
+            return
+        self._issues.discard(issue_id)
+        try:
+            from homeassistant.helpers import issue_registry as ir
+        except ImportError:  # pragma: no cover - minimal test stand-ins
+            return
+        ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+
+    def _unit_matches(self, entity_id: str, role: str, unit: str, kind: str, state: State) -> bool:
+        """Compare the source's reported unit with the configured one.
+
+        Sources without a unit (e.g. some input_number helpers) or with a unit
+        the runtime does not know are trusted as configured.
+        """
+        reported = getattr(state, "attributes", {}).get("unit_of_measurement")
+        key = f"unit_mismatch_{role}"
+        if reported in _KNOWN_UNITS[kind] and reported != unit:
+            if self._issue_id(key) not in self._issues:
+                _LOGGER.warning(
+                    "%s: %s reports '%s' but '%s' is configured; values are not booked until the unit is fixed in the options",
+                    self.data.get("name"), entity_id, reported, unit,
+                )
+            self._create_issue(key, "unit_mismatch", {"entity_id": entity_id, "reported": str(reported), "configured": unit})
+            self.state.unit_mismatch[role] = {"entity_id": entity_id, "reported": reported, "configured": unit}
+            return False
+        self.state.unit_mismatch.pop(role, None)
+        self._delete_issue(key)
+        return True
 
     async def _save_if_due(self, now: datetime) -> None:
         """Persist self-calculated energy at most every SAVE_INTERVAL_S seconds."""

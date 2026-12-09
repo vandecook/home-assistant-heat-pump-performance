@@ -44,6 +44,7 @@
           "heating_season_start": "Heating season start (MM-DD)",
           "heating_season_end": "Heating season end (MM-DD)",
           "max_thermal_power_kw": "Maximum thermal power (kW)",
+          "max_electrical_power_kw": "Maximum electrical power (kW, plausibility of electrical meters)",
           "thermal_safety_factor": "Safety factor",
           "thermal_resolution_kwh": "Meter resolution / tolerance (kWh)",
           "thermal_mode": "Thermal energy used for the working ratio",
@@ -109,6 +110,7 @@
           "heating_season_start": "Heating season start (MM-DD)",
           "heating_season_end": "Heating season end (MM-DD)",
           "max_thermal_power_kw": "Maximum thermal power (kW)",
+          "max_electrical_power_kw": "Maximum electrical power (kW, plausibility of electrical meters)",
           "thermal_safety_factor": "Safety factor",
           "thermal_resolution_kwh": "Meter resolution / tolerance (kWh)",
           "thermal_mode": "Thermal energy used for the working ratio",
@@ -145,7 +147,10 @@
       }
     },
     "defrost_source": {
-      "options": {"calculated": "Calculated from supply/return temperatures", "heat_pump": "Signal of the heat pump (Defrost active input)"}
+      "options": {
+        "calculated": "Calculated from supply/return temperatures",
+        "heat_pump": "Signal of the heat pump (Defrost active input)"
+      }
     },
     "thermal_mode": {
       "options": {
@@ -184,6 +189,30 @@
       "input_diagnostics": {
         "name": "Eingangsdiagnose"
       }
+    }
+  },
+  "issues": {
+    "counter_replaced": {
+      "title": "{name}: energy counter was reset or replaced",
+      "description": "{entity_id} dropped from {old} kWh to {new} kWh and stayed there for over an hour. Heat Pump Performance treated this as a counter replacement and continues from the new value; nothing was booked for the drop. If this was not a meter swap, check the device and use the reset_history or repair_thermal_balance action if needed."
+    },
+    "unit_mismatch": {
+      "title": "{name}: unit of {entity_id} does not match",
+      "description": "{entity_id} reports {reported}, but {configured} is configured. Its values are not booked until this is fixed. Open the integration options and set the correct unit."
+    }
+  },
+  "exceptions": {
+    "entry_not_loaded": {
+      "message": "Heat Pump Performance instance {entry_id} is not loaded."
+    },
+    "missing_timezone": {
+      "message": "The stored start of the {period} period has no time zone."
+    },
+    "correction_too_large": {
+      "message": "The correction is larger than the thermal energy of the {period} period."
+    },
+    "no_affected_periods": {
+      "message": "No balance period contains the given time."
     }
   }
 }

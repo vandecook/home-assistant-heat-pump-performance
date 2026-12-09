@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Callable
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import MATCH_ALL
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -37,7 +39,7 @@ from .const import (
     YEAR_FULL,
 )
 from .calc import METER_DEVIATION_MIN_KWH, meter_deviation_pct
-from .runtime import Bucket, HeatPumpPerformanceRuntime
+from .runtime import HeatPumpPerformanceRuntime
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,8 @@ async def async_setup_entry(
             HeatPumpPreviousRatioSensor(entry, runtime, "monthly", "cop_previous_month", "Arbeitszahl Vormonat"),
             HeatPumpDailyEnergySensor(entry, runtime, "thermal", "thermal_energy_daily", "Wärmeenergie heute"),
             HeatPumpDailyEnergySensor(entry, runtime, "net_electrical", "electrical_energy_daily", "Elektrische Energie heute"),
+            HeatPumpDailyEnergySensor(entry, runtime, "thermal", "thermal_energy_yearly", "Wärmeenergie dieses Jahr", period="yearly"),
+            HeatPumpDailyEnergySensor(entry, runtime, "net_electrical", "electrical_energy_yearly", "Elektrische Energie dieses Jahr", period="yearly"),
             HeatPumpSpikeCountSensor(entry, runtime),
             HeatPumpEnergySensor(entry, runtime, "thermal", "thermal_energy"),
             HeatPumpEnergySensor(entry, runtime, "net_electrical", "electrical_energy"),
@@ -104,6 +108,7 @@ async def async_setup_entry(
                 HeatPumpCalcEnergySensor(entry, runtime, "calc_heat", "calc_thermal_energy", "Berechnete Wärmeenergie"),
                 HeatPumpCalcEnergySensor(entry, runtime, "calc_loss", "defrost_energy", "Abtau-Energieverlust"),
                 HeatPumpDailyEnergySensor(entry, runtime, "calc_heat", "calc_thermal_energy_daily", "Berechnete Wärmeenergie heute"),
+                HeatPumpDailyEnergySensor(entry, runtime, "calc_heat", "calc_thermal_energy_yearly", "Berechnete Wärmeenergie dieses Jahr", period="yearly"),
                 HeatPumpDeviationSensor(entry, runtime, "paired", "meter_deviation", "Abweichung Zähler/Berechnung"),
                 HeatPumpDeviationSensor(entry, runtime, "daily", "meter_deviation_daily", "Abweichung Zähler/Berechnung heute"),
                 HeatPumpDefrostCountSensor(entry, runtime),
@@ -212,6 +217,8 @@ class HeatPumpInputDiagnosticsSensor(HeatPumpBaseSensor):
     """Diagnostic entity exposing source values and the latest input deltas."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    # Large and changing on every input update: keep it out of the database.
+    _unrecorded_attributes = frozenset({MATCH_ALL})
     _attr_icon = "mdi:stethoscope"
 
     def __init__(self, entry: ConfigEntry, runtime: HeatPumpPerformanceRuntime) -> None:
@@ -255,23 +262,39 @@ class HeatPumpPreviousRatioSensor(HeatPumpBaseSensor):
 
 
 class HeatPumpDailyEnergySensor(HeatPumpBaseSensor):
+    """Energy of the current period (today by default, or this year).
+
+    ``state_class: total`` with ``last_reset`` at the period start, so the
+    long-term statistics treat the drop at the period change as a new cycle
+    instead of negative energy.
+    """
+
     _attr_native_unit_of_measurement = "kWh"
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_state_class = SensorStateClass.TOTAL
     _attr_suggested_display_precision = 3
 
-    def __init__(self, entry, runtime, role, key, name):
+    def __init__(self, entry, runtime, role, key, name, period="daily"):
         super().__init__(entry, runtime, key)
         self.role = role
+        self.period = period
         self._attr_name = name
 
     @property
     def native_value(self):
-        return round(getattr(self.runtime.bucket("daily"), self.role), 3)
+        return round(getattr(self.runtime.bucket(self.period), self.role), 3)
+
+    @property
+    def last_reset(self) -> datetime | None:
+        start = self.runtime.bucket(self.period).start
+        try:
+            return datetime.fromisoformat(start) if start else None
+        except ValueError:
+            return None
 
     @property
     def extra_state_attributes(self):
-        return {"period_start": self.runtime.bucket("daily").start}
+        return {"period_start": self.runtime.bucket(self.period).start}
 
 
 class HeatPumpSpikeCountSensor(HeatPumpBaseSensor):
@@ -289,7 +312,13 @@ class HeatPumpSpikeCountSensor(HeatPumpBaseSensor):
 
     @property
     def extra_state_attributes(self):
-        return {"last_rejected": self.runtime.state.rejected_thermal_last}
+        state = self.runtime.state
+        return {
+            "last_rejected": state.rejected_thermal_last,
+            "rejected_electrical_count": state.rejected_electrical_count,
+            "last_rejected_electrical": state.rejected_electrical_last,
+            "counter_replacements": state.counter_replacements,
+        }
 
 
 class HeatPumpGrossRatioSensor(HeatPumpBaseSensor):
@@ -467,7 +496,7 @@ class HeatPumpDefrostCountSensor(HeatPumpBaseSensor):
             "source": "heat_pump" if runtime.defrost_from_heat_pump else "calculated",
             "active": runtime.defrost_active,
             "duration_s_total": round(runtime.defrost_duration_s, 1),
-            "calculated_cycles": runtime._defrost.count,
+            "calculated_cycles": runtime.calculated_defrost_cycles,
         }
 
 
@@ -481,6 +510,9 @@ class HeatPumpPlausibilitySensor(HeatPumpBaseSensor):
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_icon = "mdi:shield-check"
+    # Large and changing on every sample: keep it out of the database. The
+    # full content is also available in the config entry diagnostics.
+    _unrecorded_attributes = frozenset({MATCH_ALL})
 
     def __init__(self, entry, runtime):
         super().__init__(entry, runtime, "plausibility")

@@ -4,11 +4,11 @@ repair_thermal_balance:
   fields:
     entry_id:
       name: Config entry ID
-      description: Use config_entry_id('sensor.your_entity') in Developer Tools > Templates.
+      description: The Heat Pump Performance instance to correct.
       required: true
-      example: "0123456789abcdef0123456789abcdef"
       selector:
-        text:
+        config_entry:
+          integration: heat_pump_performance
     affected_at:
       name: Error timestamp
       description: Date and time when the invalid energy was recorded (ISO 8601 with timezone).
@@ -39,10 +39,11 @@ reset_history:
   fields:
     entry_id:
       name: Config entry ID
-      description: Use config_entry_id('sensor.your_entity') in Developer Tools > Templates.
+      description: The Heat Pump Performance instance to reset.
       required: true
       selector:
-        text:
+        config_entry:
+          integration: heat_pump_performance
     reset_spikes:
       name: Reset rejected-spike counter
       required: false

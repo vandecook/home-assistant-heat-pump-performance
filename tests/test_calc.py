@@ -302,3 +302,27 @@ def test_booking_open_during_flag_and_grace_after():
     assert t.booking_open(50)
     t.flag_changed(100, False)
     assert t.booking_open(200) and not t.booking_open(300)
+
+
+def test_counter_guard_confirms_only_after_hold_time():
+    guard = calc.CounterGuard(confirm_s=100)
+    assert guard.on_lower(5.0, 0) is False
+    assert guard.on_lower(6.0, 50) is False
+    assert guard.pending == {"first": 5.0, "last": 6.0, "since": 0}
+    # Dropping further restarts the window.
+    assert guard.on_lower(1.0, 120) is False
+    assert guard.pending["since"] == 120
+    assert guard.is_confirmed(220)
+    window = guard.confirm(100.0, 220)
+    assert window["first"] == 1.0 and guard.pending is None
+    assert guard.revert_baseline(50.0) is None
+    assert guard.revert_baseline(100.0) == 100.0
+    assert guard.replaced is None
+
+
+def test_counter_guard_roundtrip():
+    guard = calc.CounterGuard()
+    guard.on_lower(3.0, 10)
+    copy = calc.CounterGuard.from_dict(guard.to_dict())
+    assert copy.pending == guard.pending
+    assert calc.CounterGuard.from_dict(None).pending is None
