@@ -1,0 +1,114 @@
+# Changelog
+
+## 0.3.0
+
+**Fixes that affect the numbers**
+
+- Electrical and auxiliary energy: a counter that reports `0` for a moment (e.g.
+  after a device restart) no longer causes the whole counter value to be booked on
+  the next reading. Electrical/auxiliary increments now have the same spike filter
+  as the heat meter, with a new option *Maximum electrical power* (default 12 kW).
+- Heat meter (and electrical meters): a real counter replacement or reset no
+  longer blocks booking forever. A lower reading is accepted as a new counter after
+  it stayed lower for 1 hour; a repair issue is shown, and a later jump back to the
+  old level reverts it.
+- `…_thermal_energy_daily`, `…_electrical_energy_daily` and
+  `…_calc_thermal_energy_daily` now report `last_reset` (period start), so the
+  long-term statistics no longer count the midnight reset as negative energy.
+- Day, month and year now change at midnight even if no input reports a value.
+- After a year change, a restart no longer back-fills the new year from the
+  original partial-year start date of the previous year.
+- Options flow: optional inputs (and the reference COPs) can be cleared again;
+  previously the old value came back when the field was emptied. The options flow
+  now shows labels for all fields.
+
+**New**
+
+- Yearly counters: `…_thermal_energy_yearly`, `…_electrical_energy_yearly` and,
+  with the self-calculation, `…_calc_thermal_energy_yearly` (energy of the current
+  year, `state_class: total` with `last_reset`).
+- Repair issues for counter replacements and for a source whose unit differs from
+  the configured unit (such values are not booked).
+- Download diagnostics for each config entry.
+- `…_spike_count` attributes show rejected electrical readings and confirmed
+  counter replacements.
+
+**Robustness and maintenance**
+
+- State is written to storage at most every 30 s instead of on every meter update.
+- The large attribute sets of `…_plausibility` and `…_input_diagnostics` are no
+  longer written to the Recorder database.
+- Short `unavailable` dropouts of a required source only set `data_quality` to
+  `invalid` after 5 minutes.
+- Actions are registered once at startup; the instance is chosen from a list;
+  errors are translated messages.
+- Recorder history query uses keyword arguments.
+- CI runs the test suite, ruff and new tests against a real Home Assistant core
+  (config flow, options flow, entities, actions, diagnostics, midnight rollover).
+
+Entity IDs, unique IDs and the names of existing entities are unchanged.
+
+## 0.2.3
+
+- The diagnostic attributes of `…_plausibility` now contain
+  `integration_version`, `ha_version` and a `config` block (configured entities,
+  limits, defrost settings), so a copied dump is self-contained.
+
+## 0.2.2
+
+- Defrost minimum duration default 60 s; tolerance for a late heat pump
+  signal; new setting to take the defrost count, duration and loss booking from the heat pump signal.
+
+## 0.2.0
+
+- Self-calculated heat from flow and temperatures, signed power and
+  defrost detection, thermal modes, plausibility checks with diagnostic entity,
+  gross COP, heating/DHW split, manufacturer reference COP, outdoor temperature,
+  extended config and options flow, stored state migration.
+
+## 0.1.14
+
+- Hassfest and HACS validation fixes (`services.yaml`,
+  `after_dependencies`, brand icon, manifest key order). No calculation changes.
+
+## 0.1.13
+
+- Previous day/month, daily energy sensors, spike counter,
+  `reset_history` action.
+
+## 0.1.12
+
+- Guarded `repair_thermal_balance` action (preview before apply).
+
+## 0.1.11
+
+- Heat meter spike protection.
+
+## 0.1.9
+
+- Net electrical energy accumulated per period; migration of older state.
+
+## 0.1.8
+
+- All optional inputs can be removed again in the options flow.
+
+## 0.1.6
+
+- Fixed optional selectors in the options flow.
+
+## 0.1.5
+
+- `input_number` and `number` entities accepted as numeric inputs.
+
+## 0.1.4
+
+- Input diagnostics show previous values and deltas; they persist
+  across restarts.
+
+## 0.1.3
+
+- Input diagnostics entity.
+
+## 0.1.2
+
+- Source entities and units editable in the options flow.

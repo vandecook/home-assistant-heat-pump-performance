@@ -44,6 +44,7 @@
           "heating_season_start": "Heating season start (MM-DD)",
           "heating_season_end": "Heating season end (MM-DD)",
           "max_thermal_power_kw": "Maximum thermal power (kW)",
+          "max_electrical_power_kw": "Maximum electrical power (kW, plausibility of electrical meters)",
           "thermal_safety_factor": "Safety factor",
           "thermal_resolution_kwh": "Meter resolution / tolerance (kWh)",
           "thermal_mode": "Thermal energy used for the working ratio",
@@ -79,13 +80,27 @@
           "flow_rate": "Flow rate - heating circuit",
           "supply_temp": "Supply (flow) temperature",
           "return_temp": "Return temperature",
-          "outdoor_temp": "Outdoor temperature (optional, for the reference COP)"
+          "outdoor_temp": "Outdoor temperature (optional, for the reference COP)",
+          "system_type": "System type",
+          "thermal_energy": "Thermal energy *",
+          "electrical_energy": "Electrical energy - complete system *",
+          "electrical_power": "Electrical power - complete system",
+          "aux_energy": "Electrical energy - controls and ventilation",
+          "aux_power": "Electrical power - controls and ventilation",
+          "heating_active": "Heating active",
+          "dhw_active": "Domestic hot water active",
+          "defrost_active": "Defrost active (optional: cross-check or source of the defrost count)"
         },
         "description": "Change the source entities. Sensor, input_number and number entities can be used for numeric inputs. Changing an energy source rebases that input and does not reset already accumulated period values."
       },
       "units": {
         "data": {
-          "flow_rate_unit": "Flow rate unit"
+          "flow_rate_unit": "Flow rate unit",
+          "thermal_energy_unit": "Thermal energy unit",
+          "electrical_energy_unit": "Electrical energy unit",
+          "electrical_power_unit": "Electrical power unit",
+          "aux_energy_unit": "Auxiliary energy unit",
+          "aux_power_unit": "Auxiliary power unit"
         },
         "title": "Units"
       },
@@ -102,6 +117,7 @@
           "ref_cop_cold": "Manufacturer COP at -7 °C outdoor / 35 °C flow",
           "ref_cop_warm": "Manufacturer COP at 2 °C outdoor / 35 °C flow",
           "max_thermal_power_kw": "Maximum thermal power (kW)",
+          "max_electrical_power_kw": "Maximum electrical power (kW, plausibility of electrical meters)",
           "thermal_safety_factor": "Safety factor",
           "thermal_resolution_kwh": "Meter resolution / tolerance (kWh)",
           "heating_season_enabled": "Enable heating-season working ratio",
@@ -133,7 +149,10 @@
       }
     },
     "defrost_source": {
-      "options": {"calculated": "Calculated from supply/return temperatures", "heat_pump": "Signal of the heat pump (Defrost active input)"}
+      "options": {
+        "calculated": "Calculated from supply/return temperatures",
+        "heat_pump": "Signal of the heat pump (Defrost active input)"
+      }
     },
     "thermal_mode": {
       "options": {
@@ -172,6 +191,30 @@
       "input_diagnostics": {
         "name": "Input diagnostics"
       }
+    }
+  },
+  "issues": {
+    "counter_replaced": {
+      "title": "{name}: energy counter was reset or replaced",
+      "description": "{entity_id} dropped from {old} kWh to {new} kWh and stayed there for over an hour. Heat Pump Performance treated this as a counter replacement and continues from the new value; nothing was booked for the drop. If this was not a meter swap, check the device and use the reset_history or repair_thermal_balance action if needed."
+    },
+    "unit_mismatch": {
+      "title": "{name}: unit of {entity_id} does not match",
+      "description": "{entity_id} reports '{reported}', but '{configured}' is configured. Its values are not booked until this is fixed. Open the integration options and set the correct unit."
+    }
+  },
+  "exceptions": {
+    "entry_not_loaded": {
+      "message": "Heat Pump Performance instance {entry_id} is not loaded."
+    },
+    "missing_timezone": {
+      "message": "The stored start of the {period} period has no time zone."
+    },
+    "correction_too_large": {
+      "message": "The correction is larger than the thermal energy of the {period} period."
+    },
+    "no_affected_periods": {
+      "message": "No balance period contains the given time."
     }
   }
 }

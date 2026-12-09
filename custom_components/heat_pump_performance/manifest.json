@@ -4,12 +4,14 @@
   "after_dependencies": [
     "recorder"
   ],
-  "codeowners": [],
+  "codeowners": [
+    "@vandecook"
+  ],
   "config_flow": true,
   "documentation": "https://github.com/vandecook/home-assistant-heat-pump-performance",
   "integration_type": "service",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/vandecook/home-assistant-heat-pump-performance/issues",
   "requirements": [],
-  "version": "0.2.3"
+  "version": "0.3.0"
 }

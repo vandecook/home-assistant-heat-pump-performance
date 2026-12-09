@@ -67,6 +67,10 @@ class FakeStore:
     async def async_save(self, data):
         FakeStore.saved = data
 
+    def async_delay_save(self, data_func, delay=0):
+        # Deterministic in tests: write immediately.
+        FakeStore.saved = data_func()
+
 
 @pytest.fixture()
 def rt_module(monkeypatch):
@@ -80,6 +84,7 @@ def rt_module(monkeypatch):
         "homeassistant.helpers": types.ModuleType("homeassistant.helpers"),
         "homeassistant.helpers.event": types.ModuleType("homeassistant.helpers.event"),
         "homeassistant.helpers.storage": types.ModuleType("homeassistant.helpers.storage"),
+        "homeassistant.helpers.issue_registry": types.ModuleType("homeassistant.helpers.issue_registry"),
         "homeassistant.util": types.ModuleType("homeassistant.util"),
     }
     mods["homeassistant.config_entries"].ConfigEntry = object
@@ -89,6 +94,13 @@ def rt_module(monkeypatch):
     ev = mods["homeassistant.helpers.event"]
     ev.async_track_state_change_event = lambda hass, ents, cb: (lambda: None)
     ev.async_track_time_interval = lambda hass, cb, interval: (lambda: None)
+    ev.async_track_time_change = lambda hass, cb, **kw: (lambda: None)
+    issues: dict = {}
+    ir = mods["homeassistant.helpers.issue_registry"]
+    ir.IssueSeverity = types.SimpleNamespace(WARNING="warning", ERROR="error")
+    ir.async_create_issue = lambda hass, domain, issue_id, **kw: issues.__setitem__(issue_id, kw)
+    ir.async_delete_issue = lambda hass, domain, issue_id: issues.pop(issue_id, None)
+    mods["homeassistant.helpers"].issue_registry = ir
     pending: list = []
 
     def _call_later(hass, delay, cb):
@@ -97,6 +109,7 @@ def rt_module(monkeypatch):
 
     ev.async_call_later = _call_later
     clock.pending = pending
+    clock.issues = issues
 
     class _Store:
         def __class_getitem__(cls, item):
@@ -351,3 +364,137 @@ def test_diagnostics_contain_versions_and_config(rt_module):
     assert diag["ha_version"] == "2026.11.0"
     assert diag["config"]["defrost"]["delta_t_k"] == 0.5
     assert "entities" in diag["config"] and "limits" in diag["config"]
+
+
+# --- Counter glitches, replacements, periods (v0.3.0) -----------------------
+
+def make_meter_runtime(rt_module, extra=None):
+    """Runtime without the self-calculation (pure meter mode)."""
+    _runtime, const, _clock = rt_module
+    data = {const.CONF_FLOW: None, const.CONF_SUPPLY_TEMP: None, const.CONF_RETURN_TEMP: None}
+    data.update(extra or {})
+    rt, states, clock = make_runtime(rt_module, "meter", data)
+    assert not rt.calc_enabled
+    return rt, states, clock
+
+
+def send(rt, states, clock, entity_id, value, seconds=60, unit=None):
+    clock.advance(seconds)
+    states.set(entity_id, value)
+    if unit is not None:
+        states.get(entity_id).attributes["unit_of_measurement"] = unit
+    event = types.SimpleNamespace(data={"entity_id": entity_id, "new_state": states.get(entity_id)})
+    asyncio.run(rt._async_state_changed(event))
+
+
+def test_electrical_glitch_to_zero_is_not_booked(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.elec", 50.2)
+    assert rt.state.lifetime.electrical == pytest.approx(0.2)
+    send(rt, states, clock, "sensor.elec", 0)  # device restart reports 0
+    send(rt, states, clock, "sensor.elec", 50.3)
+    # Before v0.3.0 the second step booked the whole 50.3 kWh.
+    assert rt.state.lifetime.electrical == pytest.approx(0.3)
+    assert rt.state.rejected_electrical_count == 1
+    assert rt.state.rejected_electrical_last["reason"] == "counter_decrease"
+    assert rt._guards["electrical_energy"].pending is None
+
+
+def test_electrical_spike_is_rejected(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.elec", 5000)
+    assert rt.state.lifetime.electrical == 0.0
+    assert rt.state.rejected_electrical_last["reason"] == "excessive_energy_delta"
+    send(rt, states, clock, "sensor.elec", 50.4)
+    assert rt.state.lifetime.electrical == pytest.approx(0.4)
+
+
+def test_thermal_meter_replacement_is_confirmed_by_timer(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.thermal", 101)
+    assert rt.state.lifetime.thermal == pytest.approx(1)
+    send(rt, states, clock, "sensor.thermal", 2)  # new meter
+    assert rt.state.lifetime.thermal == pytest.approx(1)
+    assert rt.state.quality == "invalid"
+    send(rt, states, clock, "sensor.thermal", 3, seconds=1800)
+    # The meter then stands still (no events); the periodic timer confirms.
+    clock.advance(1900)
+    asyncio.run(rt._async_periodic(clock.now()))
+    assert rt.state.last_values["sensor.thermal"] == 3
+    # Energy counted by the new meter while pending (2 -> 3) is booked.
+    assert rt.state.lifetime.thermal == pytest.approx(2)
+    assert "abc_counter_replaced_thermal_energy" in clock.issues
+    assert rt.state.counter_replacements[-1]["old_kwh"] == 101
+    send(rt, states, clock, "sensor.thermal", 4)
+    assert rt.state.lifetime.thermal == pytest.approx(3)
+
+
+def test_long_dropout_replacement_is_reverted(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.elec", 0)
+    clock.advance(3700)
+    asyncio.run(rt._async_periodic(clock.now()))
+    assert rt.state.last_values["sensor.elec"] == 0  # accepted as replacement
+    send(rt, states, clock, "sensor.elec", 50.5)  # the old counter is back
+    assert rt.state.lifetime.electrical == 0.0  # nothing booked for the jump
+    assert rt.state.last_values["sensor.elec"] == 50.5
+    assert "abc_counter_replaced_electrical_energy" not in clock.issues
+    send(rt, states, clock, "sensor.elec", 50.7)
+    assert rt.state.lifetime.electrical == pytest.approx(0.2)
+
+
+def test_guards_survive_restart(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.thermal", 5)
+    snap = rt.snapshot()
+    rt2, _, _ = make_meter_runtime(rt_module)
+    rt2._restore(snap)
+    assert rt2._guards["thermal_energy"].pending["first"] == 5
+
+
+def test_unit_mismatch_is_not_booked(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.elec", 50_400, unit="Wh")
+    assert rt.state.lifetime.electrical == 0.0
+    assert "abc_unit_mismatch_electrical_energy" in clock.issues
+    assert rt.state.quality == "invalid"
+    send(rt, states, clock, "sensor.elec", 50.4, unit="kWh")
+    assert rt.state.lifetime.electrical == pytest.approx(0.4)
+    assert "abc_unit_mismatch_electrical_energy" not in clock.issues
+
+
+def test_midnight_rolls_periods_without_input(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.thermal", 102, seconds=600)
+    assert rt.state.daily.thermal == pytest.approx(2)
+    clock.current = clock.current.replace(hour=0, minute=0, second=0) + timedelta(days=1)
+    asyncio.run(rt._async_midnight(clock.now()))
+    assert rt.state.daily.thermal == 0.0
+    assert rt.state.daily.start.startswith(clock.now().date().isoformat())
+    assert rt.state.previous_day["thermal"] == pytest.approx(2)
+
+
+def test_yearly_bucket_keeps_running_and_rolls(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.thermal", 110, seconds=3600)
+    send(rt, states, clock, "sensor.elec", 52)
+    assert rt.state.yearly.thermal == pytest.approx(10)
+    assert rt.state.yearly.net_electrical == pytest.approx(2)
+    clock.current = clock.current.replace(year=clock.current.year + 1, month=1, day=1, hour=0, minute=0)
+    asyncio.run(rt._async_midnight(clock.now()))
+    assert rt.state.yearly.thermal == 0.0
+    # Re-arming the backfill on a year change made the next restart back-fill
+    # the new year from last year's start date.
+    assert rt.state.history_backfill_attempted is True
+
+
+def test_short_dropout_keeps_quality(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.thermal", 101)
+    send(rt, states, clock, "sensor.elec", 51)
+    assert rt.state.quality == "ok"
+    send(rt, states, clock, "sensor.elec", "unavailable", seconds=10)
+    assert rt.state.quality == "ok"
+    clock.advance(400)
+    asyncio.run(rt._async_periodic(clock.now()))
+    assert rt.state.quality == "invalid"

@@ -2,7 +2,7 @@
 
 **Projekt:** [home-assistant-heat-pump-performance](https://github.com/vandecook/home-assistant-heat-pump-performance)  
 **Integrations-Domain:** `heat_pump_performance`  
-**Letzter bearbeiteter Versionsstand:** `0.2.3`
+**Letzter bearbeiteter Versionsstand:** `0.3.0`
 
 > Diese Liste dokumentiert den bisher vereinbarten Sollumfang. Ob sämtliche Anforderungen in v0.1.14 vollständig umgesetzt und getestet sind, ist separat anhand des Quellcodes und der Tests zu prüfen.
 
@@ -108,6 +108,10 @@ Eine dauerhafte, detaillierte Tagesbilanzhistorie mit späterer Rekonstruktion v
 | SPIKE-08 | Zeitpunkt und Rohwert des letzten Spikes dokumentieren | Muss |
 | SPIKE-09 | Verworfenes Delta und zulässigen Grenzwert als Attribute bereitstellen | Soll |
 | SPIKE-10 | Spike-Zähler unabhängig von der Energiebilanz zurücksetzen | Soll |
+| SPIKE-11 | Spike-Filter auch für elektrische Energie und Hilfsenergie (maximale elektrische Leistung) | Muss |
+| SPIKE-12 | Ein niedrigerer Zählerstand wird nie sofort neue Basis; erst nach 1 Stunde als Zählertausch übernommen, mit Reparaturhinweis | Muss |
+| SPIKE-13 | Springt der alte Zählerstand nach einem übernommenen Tausch zurück, wird der Tausch rückgängig gemacht | Soll |
+| SPIKE-14 | Werte mit abweichender Einheit der Quelle werden nicht gebucht, mit Reparaturhinweis | Muss |
 
 Ein einzelner fehlerhafter Messwert darf weder die Lifetime-Bilanz noch Tages-, Monats-, Jahres- oder Heizperiodenwerte beschädigen.
 
@@ -128,6 +132,8 @@ Beispiel mit Präfix `LWZ303`:
 | Lifetime-Arbeitszahl | `sensor.lwz303_hp_spf_lifetime` |
 | Thermische Tagesenergie | `sensor.lwz303_hp_thermal_energy_daily` |
 | Elektrische Tagesenergie | `sensor.lwz303_hp_electrical_energy_daily` |
+| Thermische Jahresenergie | `sensor.lwz303_hp_thermal_energy_yearly` |
+| Elektrische Jahresenergie | `sensor.lwz303_hp_electrical_energy_yearly` |
 | Spike-Zähler | `sensor.lwz303_hp_spike_count` |
 | Eingangsdiagnose | `sensor.lwz303_hp_input_diagnostics` |
 
@@ -246,6 +252,8 @@ Bei nicht verfügbaren Eingangssensoren dürfen keine falschen Energiesprünge e
 | DEV-11 | README mit Installation, Konfiguration, Sensorübersicht und Wartungsfunktionen |
 | DEV-12 | Changelog pro Version |
 | DEV-13 | Keine Beschädigung vorhandener Konfigurationen oder gespeicherter Bilanzen bei Updates |
+| DEV-14 | Entity-IDs, unique_ids und Namen bestehender Entitäten werden nie verändert |
+| DEV-15 | GitHub Actions führen Tests, ruff und Tests gegen einen echten Home-Assistant-Core aus |
 
 ## 11. Mögliche zukünftige Erweiterungen
 

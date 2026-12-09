@@ -25,3 +25,35 @@ jobs:
         uses: hacs/action@main
         with:
           category: integration
+
+  tests:
+    name: Tests and lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install test tools
+        run: pip install pytest ruff
+      - name: Lint with ruff
+        run: ruff check custom_components tests
+      - name: Run tests
+        run: pytest -q tests --ignore=tests/ha
+
+  ha-tests:
+    name: Tests against Home Assistant
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install Home Assistant test harness
+        run: pip install -r requirements_test.txt
+      - name: Run tests
+        run: pytest -q tests/ha

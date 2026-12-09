@@ -37,6 +37,7 @@ from .const import (
     CONF_INITIAL_YEAR_DATE,
     CONF_INITIAL_YEAR_MODE,
     CONF_MAX_DELTA_T,
+    CONF_MAX_ELECTRICAL_POWER,
     CONF_MAX_FLOW,
     CONF_MAX_INPUT_AGE,
     CONF_MIN_FLOW,
@@ -165,7 +166,12 @@ def _calc_settings_schema(data: dict[str, Any]) -> dict[Any, Any]:
     }
     for key in (CONF_REF_COP_COLD, CONF_REF_COP_WARM):
         current = data.get(key)
-        marker = vol.Optional(key, default=current) if current not in (None, "") else vol.Optional(key)
+        # Suggested value instead of a default, so the field can be cleared.
+        marker = (
+            vol.Optional(key, description={"suggested_value": current})
+            if current not in (None, "")
+            else vol.Optional(key)
+        )
         schema[marker] = vol.All(vol.Coerce(float), vol.Range(min=0.5, max=10))
     return schema
 
@@ -259,6 +265,7 @@ class HeatPumpPerformanceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 ),
                 vol.Optional(CONF_INITIAL_YEAR_DATE): selector.DateSelector(),
                 vol.Required(CONF_MAX_THERMAL_POWER, default=12.0): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=1000)),
+                vol.Required(CONF_MAX_ELECTRICAL_POWER, default=12.0): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=1000)),
                 vol.Required(CONF_THERMAL_SAFETY_FACTOR, default=1.2): vol.All(vol.Coerce(float), vol.Range(min=1, max=10)),
                 vol.Required(CONF_THERMAL_RESOLUTION, default=1.0): vol.All(vol.Coerce(float), vol.Range(min=0, max=100)),
                 vol.Required(CONF_HEATING_SEASON_ENABLED, default=False): selector.BooleanSelector(),
@@ -348,8 +355,16 @@ class HeatPumpPerformanceOptionsFlow(config_entries.OptionsFlow):
             (CONF_OUTDOOR_TEMP, _entity_selector()),
         )
         for key, entity_selector in optional_selectors:
+            # A default would be re-inserted by voluptuous when the user clears
+            # the field (the frontend then omits the key), so a configured
+            # optional input could never be removed. A suggested value only
+            # pre-fills the form.
             current = data.get(key)
-            marker = vol.Optional(key, default=current) if current not in (None, "") else vol.Optional(key)
+            marker = (
+                vol.Optional(key, description={"suggested_value": current})
+                if current not in (None, "")
+                else vol.Optional(key)
+            )
             schema_dict[marker] = entity_selector
 
         return self.async_show_form(step_id="init", data_schema=vol.Schema(schema_dict), errors=errors)
@@ -411,6 +426,10 @@ class HeatPumpPerformanceOptionsFlow(config_entries.OptionsFlow):
                     default=self._data.get(CONF_HEATING_SEASON_END, "04-30"),
                 ): selector.TextSelector(),
                 vol.Required(CONF_MAX_THERMAL_POWER, default=self._data.get(CONF_MAX_THERMAL_POWER, 12.0)): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=1000)),
+                vol.Required(
+                    CONF_MAX_ELECTRICAL_POWER,
+                    default=self._data.get(CONF_MAX_ELECTRICAL_POWER, self._data.get(CONF_MAX_THERMAL_POWER, 12.0)),
+                ): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=1000)),
                 vol.Required(CONF_THERMAL_SAFETY_FACTOR, default=self._data.get(CONF_THERMAL_SAFETY_FACTOR, 1.2)): vol.All(vol.Coerce(float), vol.Range(min=1, max=10)),
                 vol.Required(CONF_THERMAL_RESOLUTION, default=self._data.get(CONF_THERMAL_RESOLUTION, 1.0)): vol.All(vol.Coerce(float), vol.Range(min=0, max=100)),
                 **_calc_settings_schema(self._data),

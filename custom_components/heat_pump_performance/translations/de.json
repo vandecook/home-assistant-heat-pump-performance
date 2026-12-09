@@ -44,6 +44,7 @@
           "heating_season_start": "Beginn Heizperiode (MM-TT)",
           "heating_season_end": "Ende Heizperiode (MM-TT)",
           "max_thermal_power_kw": "Maximale thermische Leistung (kW)",
+          "max_electrical_power_kw": "Maximale elektrische Leistung (kW, Plausibilität der Stromzähler)",
           "thermal_safety_factor": "Sicherheitsfaktor",
           "thermal_resolution_kwh": "Zählerauflösung / Toleranz (kWh)",
           "thermal_mode": "Wärmeenergie für die Arbeitszahl",
@@ -79,13 +80,27 @@
           "flow_rate": "Durchfluss Heizkreis",
           "supply_temp": "Vorlauftemperatur",
           "return_temp": "Rücklauftemperatur",
-          "outdoor_temp": "Außentemperatur (optional, für Referenz-Arbeitszahl)"
+          "outdoor_temp": "Außentemperatur (optional, für Referenz-Arbeitszahl)",
+          "system_type": "Systemtyp",
+          "thermal_energy": "Thermische Energie *",
+          "electrical_energy": "Elektrische Energie gesamte Anlage *",
+          "electrical_power": "Elektrische Leistung gesamte Anlage",
+          "aux_energy": "Elektrische Energie Steuerung und Wohnraumlüftung",
+          "aux_power": "Elektrische Leistung Steuerung und Wohnraumlüftung",
+          "heating_active": "Heizbetrieb aktiv",
+          "dhw_active": "Warmwasseraufbereitung aktiv",
+          "defrost_active": "Abtauen aktiv (optional: Gegenprüfung oder Quelle für die Abtauanzahl)"
         },
         "description": "Quell-Entitäten ändern. Für numerische Eingänge können Sensor-, input_number- und number-Entitäten verwendet werden. Beim Wechsel einer Energiequelle wird dieser Eingang neu referenziert; bereits aufsummierte Periodenwerte bleiben erhalten."
       },
       "units": {
         "data": {
-          "flow_rate_unit": "Einheit Durchfluss"
+          "flow_rate_unit": "Einheit Durchfluss",
+          "thermal_energy_unit": "Einheit thermische Energie",
+          "electrical_energy_unit": "Einheit elektrische Energie",
+          "electrical_power_unit": "Einheit elektrische Leistung",
+          "aux_energy_unit": "Einheit Hilfsenergie",
+          "aux_power_unit": "Einheit Hilfsleistung"
         },
         "title": "Einheiten"
       },
@@ -102,6 +117,7 @@
           "ref_cop_cold": "Hersteller-COP bei -7 °C Außen / 35 °C Vorlauf",
           "ref_cop_warm": "Hersteller-COP bei 2 °C Außen / 35 °C Vorlauf",
           "max_thermal_power_kw": "Maximale thermische Leistung (kW)",
+          "max_electrical_power_kw": "Maximale elektrische Leistung (kW, Plausibilität der Stromzähler)",
           "thermal_safety_factor": "Sicherheitsfaktor",
           "thermal_resolution_kwh": "Zählerauflösung / Toleranz (kWh)",
           "heating_season_enabled": "Heizperioden-Arbeitszahl aktivieren",
@@ -133,7 +149,10 @@
       }
     },
     "defrost_source": {
-      "options": {"calculated": "Berechnet aus Vorlauf-/Rücklauftemperatur", "heat_pump": "Signal der Wärmepumpe (Eingang „Abtauen aktiv“)"}
+      "options": {
+        "calculated": "Berechnet aus Vorlauf-/Rücklauftemperatur",
+        "heat_pump": "Signal der Wärmepumpe (Eingang „Abtauen aktiv“)"
+      }
     },
     "thermal_mode": {
       "options": {
@@ -172,6 +191,30 @@
       "input_diagnostics": {
         "name": "Eingangsdiagnose"
       }
+    }
+  },
+  "issues": {
+    "counter_replaced": {
+      "title": "{name}: Energiezähler wurde zurückgesetzt oder getauscht",
+      "description": "{entity_id} ist von {old} kWh auf {new} kWh gefallen und blieb länger als eine Stunde dort. Heat Pump Performance wertet das als Zählertausch und rechnet ab dem neuen Wert weiter; für den Rücksprung wurde nichts gebucht. Falls es kein Zählertausch war, prüfe das Gerät und nutze bei Bedarf die Aktion reset_history oder repair_thermal_balance."
+    },
+    "unit_mismatch": {
+      "title": "{name}: Einheit von {entity_id} passt nicht",
+      "description": "{entity_id} meldet '{reported}', konfiguriert ist aber '{configured}'. Die Werte werden nicht gebucht, bis das behoben ist. Öffne die Optionen der Integration und stelle die richtige Einheit ein."
+    }
+  },
+  "exceptions": {
+    "entry_not_loaded": {
+      "message": "Die Heat-Pump-Performance-Instanz {entry_id} ist nicht geladen."
+    },
+    "missing_timezone": {
+      "message": "Der gespeicherte Beginn der Periode {period} hat keine Zeitzone."
+    },
+    "correction_too_large": {
+      "message": "Die Korrektur ist größer als die Wärmeenergie der Periode {period}."
+    },
+    "no_affected_periods": {
+      "message": "Keine Bilanzperiode enthält den angegebenen Zeitpunkt."
     }
   }
 }
