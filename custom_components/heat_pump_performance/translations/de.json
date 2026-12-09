@@ -200,7 +200,7 @@
     },
     "unit_mismatch": {
       "title": "{name}: Einheit von {entity_id} passt nicht",
-      "description": "{entity_id} meldet '{reported}', konfiguriert ist aber '{configured}'. Die Werte werden nicht gebucht, bis das behoben ist. Öffne die Optionen der Integration und stelle die richtige Einheit ein."
+      "description": "{entity_id} meldet {reported}, konfiguriert ist aber {configured}. Die Werte werden nicht gebucht, bis das behoben ist. Öffne die Optionen der Integration und stelle die richtige Einheit ein."
     }
   },
   "exceptions": {

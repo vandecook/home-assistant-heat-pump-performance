@@ -198,7 +198,7 @@
     },
     "unit_mismatch": {
       "title": "{name}: unit of {entity_id} does not match",
-      "description": "{entity_id} reports '{reported}', but '{configured}' is configured. Its values are not booked until this is fixed. Open the integration options and set the correct unit."
+      "description": "{entity_id} reports {reported}, but {configured} is configured. Its values are not booked until this is fixed. Open the integration options and set the correct unit."
     }
   },
   "exceptions": {
