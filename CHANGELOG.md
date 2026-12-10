@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.1
+
+**New**
+
+- Calculated energy sensors (`…_calc_thermal_energy`, `…_calc_thermal_energy_yearly`,
+  `…_calc_thermal_energy_daily`, `…_defrost_energy`) show since when the
+  calculation counts in the attribute `calculated_since`. The calculation can start
+  later than the period (configured afterwards, or a back-filled year), which made
+  the yearly calculated heat look far too low next to `…_thermal_energy_yearly`.
+- The heat sensors also show `meter_energy_since_calculated_kwh`: the meter energy
+  over the same span, so the two values can be compared directly.
+- For data saved by older versions the start is estimated from the date the
+  calculated entities were created in the entity registry
+  (`calculated_since_estimated: true`); the meter energy since then is unknown.
+- Diagnostics list `calc_start` per period.
+
 ## 0.3.0
 
 **Fixes that affect the numbers**

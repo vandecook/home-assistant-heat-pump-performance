@@ -31,6 +31,9 @@ class FakeClock:
     def as_utc(self, value):
         return value.astimezone(timezone.utc)
 
+    def as_local(self, value):
+        return value.astimezone(TZ)
+
     def advance(self, seconds):
         self.current += timedelta(seconds=seconds)
 
@@ -498,3 +501,90 @@ def test_short_dropout_keeps_quality(rt_module):
     clock.advance(400)
     asyncio.run(rt._async_periodic(clock.now()))
     assert rt.state.quality == "invalid"
+
+
+def test_calc_start_is_recorded_per_bucket(rt_module):
+    rt, states, clock = make_runtime(rt_module, "meter")
+    setup_time = clock.now()
+    assert rt.state.lifetime.calc_start is None
+    feed(rt, states, clock, 120, 10, flow=0.7, supply=30, ret=25)
+    life, daily = rt.state.lifetime, rt.state.daily
+    assert life.calc_start is not None and not life.calc_start_estimated
+    assert datetime.fromisoformat(life.calc_start) > setup_time
+    # The calculation started part-way through the day, together with the lifetime bucket.
+    assert daily.calc_start == life.calc_start
+    assert life.thermal_since_calc_start == pytest.approx(0.0)
+    rt._apply_delta("thermal", 2.0, clock.now())
+    assert life.thermal_since_calc_start == pytest.approx(2.0)
+
+    # A day that begins while the calculation runs starts together with it.
+    clock.current = clock.current.replace(hour=0, minute=0, second=0) + timedelta(days=1)
+    asyncio.run(rt._async_midnight(clock.now()))
+    feed(rt, states, clock, 60, 10, flow=0.7, supply=30, ret=25)
+    assert rt.state.daily.calc_start == rt.state.daily.start
+    assert rt.state.daily.thermal_at_calc_start == 0.0
+    assert rt.state.lifetime.calc_start == life.calc_start
+
+
+def test_calc_start_survives_snapshot(rt_module):
+    rt, states, clock = make_runtime(rt_module, "meter")
+    feed(rt, states, clock, 120, 10, flow=0.7, supply=30, ret=25)
+    snap = rt.snapshot()
+    rt2, _, _ = make_runtime(rt_module, "meter")
+    rt2._restore(snap)
+    rt2._estimate_legacy_calc_start()
+    a, b = rt.state.lifetime, rt2.state.lifetime
+    assert b.calc_start == a.calc_start
+    assert b.thermal_at_calc_start == a.thermal_at_calc_start
+    assert b.calc_start_estimated is False
+
+
+def _legacy_storage():
+    return {
+        "lifetime": {"thermal": 2405.0, "electrical": 520.0, "calc_heat": 1223.0,
+                     "start": "2026-08-13T13:34:32+02:00"},
+        "yearly": {"thermal": 2466.0, "electrical": 532.0, "calc_heat": 1223.0,
+                   "start": "2026-08-01T00:00:00+02:00"},
+        "daily": {"thermal": 18.0, "electrical": 3.8, "calc_heat": 17.9,
+                  "start": "2026-11-20T00:00:00+01:00"},
+        "monthly": {"thermal": 300.0, "electrical": 70.0, "start": "2026-11-01T00:00:00+01:00"},
+    }
+
+
+def test_legacy_calc_start_estimated_from_entity_registry(rt_module, monkeypatch):
+    created = datetime(2026, 11, 15, 19, 52, 24, tzinfo=timezone.utc)
+    registry = types.SimpleNamespace(
+        async_get_entity_id=lambda domain, platform, unique_id: (
+            "sensor.wp_hp_calc_thermal_energy" if unique_id == "abc_calc_thermal_energy" else None
+        ),
+        async_get=lambda entity_id: types.SimpleNamespace(created_at=created),
+    )
+    er = types.ModuleType("homeassistant.helpers.entity_registry")
+    er.async_get = lambda hass: registry
+    monkeypatch.setitem(sys.modules, "homeassistant.helpers.entity_registry", er)
+    monkeypatch.setattr(sys.modules["homeassistant.helpers"], "entity_registry", er, raising=False)
+
+    rt, _, _ = make_runtime(rt_module, "meter")
+    rt._restore(_legacy_storage())
+    rt._estimate_legacy_calc_start()
+    life, yearly, daily, monthly = (rt.state.lifetime, rt.state.yearly, rt.state.daily, rt.state.monthly)
+    # Created after the bucket began: the calculation started part-way, meter share unknown.
+    for bucket in (life, yearly):
+        assert datetime.fromisoformat(bucket.calc_start) == created
+        assert bucket.calc_start_estimated is True
+        assert bucket.thermal_since_calc_start is None
+    # Created before the bucket began: the calculation covers the whole bucket.
+    assert daily.calc_start == daily.start
+    assert daily.thermal_since_calc_start == pytest.approx(18.0)
+    # No calculated energy yet: the start is set by the first booking instead.
+    assert monthly.calc_start is None and monthly.calc_start_estimated is False
+
+
+def test_legacy_calc_start_without_registry_falls_back_to_bucket_start(rt_module):
+    rt, _, _ = make_runtime(rt_module, "meter")
+    rt._restore(_legacy_storage())
+    rt._estimate_legacy_calc_start()
+    yearly = rt.state.yearly
+    assert yearly.calc_start == yearly.start
+    assert yearly.calc_start_estimated is True
+    assert yearly.thermal_since_calc_start is None

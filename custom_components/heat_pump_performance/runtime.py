@@ -176,10 +176,26 @@ class Bucket:
     # Domestic-hot-water share of ``eff`` and of the net electrical energy.
     eff_dhw: float = 0.0
     net_dhw: float = 0.0
+    # When the self-calculation started booking into this bucket. It can start
+    # later than ``start`` (configured afterwards, or a back-filled year), so
+    # the calculated energy then covers a shorter time than the meter energy.
+    # ``calc_start_estimated`` marks a start taken from the entity registry for
+    # buckets saved before this field existed. ``thermal_at_calc_start`` is the
+    # bucket's meter energy at that moment (None when unknown).
+    calc_start: str | None = None
+    calc_start_estimated: bool = False
+    thermal_at_calc_start: float | None = None
 
     @property
     def net_electrical(self) -> float:
         return self.net_electrical_accum
+
+    @property
+    def thermal_since_calc_start(self) -> float | None:
+        """Meter energy over the same time span as the calculated energy."""
+        if self.thermal_at_calc_start is None:
+            return None
+        return self.thermal - self.thermal_at_calc_start
 
     @staticmethod
     def _ratio(thermal: float, electrical: float) -> float | None:
@@ -276,6 +292,8 @@ class HeatPumpPerformanceRuntime:
         )
         self._defrost_flag = DefrostFlagTracker(threshold_k=defrost_k)
         self._loss_gate = LossGate()
+        # Buckets restored without ``calc_start`` that already hold calculated energy.
+        self._calc_start_unknown: list[str] = []
         self._calc_roles: dict[str, str] = self._build_calc_roles()
         self._unsub_tick: Callable[[], None] | None = None
         self._eval_unsub: Callable[[], None] | None = None
@@ -317,6 +335,7 @@ class HeatPumpPerformanceRuntime:
         saved = await self.store.async_load()
         if saved:
             self._restore(saved)
+        self._estimate_legacy_calc_start()
         self._roll_periods(dt_util.now())
         self._rebase_if_sources_changed()
         self._rebase_if_calc_changed()
@@ -866,10 +885,74 @@ class HeatPumpPerformanceRuntime:
             return False
         return not self._calc_input_issues(now.timestamp())
 
+    def _mark_calc_start(self, bucket: Bucket, now: datetime) -> None:
+        """Remember when the calculation started booking into ``bucket``.
+
+        A bucket that begins while the calculation is already running (a new
+        day, month or year) starts together with it; otherwise the calculation
+        starts now, part-way through the bucket.
+        """
+        lifetime = self.state.lifetime
+        life_start = _parse_dt(lifetime.calc_start)
+        bucket_start = _parse_dt(bucket.start)
+        if (
+            bucket is not lifetime
+            and life_start is not None
+            and bucket_start is not None
+            and life_start <= bucket_start
+        ):
+            bucket.calc_start = bucket.start
+            bucket.thermal_at_calc_start = 0.0
+        else:
+            bucket.calc_start = now.isoformat()
+            bucket.thermal_at_calc_start = bucket.thermal
+        bucket.calc_start_estimated = False
+
+    def _estimate_legacy_calc_start(self) -> None:
+        """Give buckets saved before ``calc_start`` existed an estimated start.
+
+        The calculated entities are only created once the calculation is
+        configured, so their entity-registry creation time is when it started.
+        The estimate is never earlier than the bucket itself. Without a registry
+        entry the bucket start is used. The meter energy at that moment is only
+        known when the estimate equals the bucket start.
+        """
+        if not self._calc_start_unknown:
+            return
+        created: datetime | None = None
+        try:
+            from homeassistant.helpers import entity_registry as er
+
+            registry = er.async_get(self.hass)
+            entity_id = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{self.entry.entry_id}_calc_thermal_energy"
+            )
+            entry = registry.async_get(entity_id) if entity_id else None
+            created = getattr(entry, "created_at", None) if entry else None
+        except Exception as err:  # noqa: BLE001 - an estimate must never break setup
+            _LOGGER.debug("Could not read the entity registry for calc_start: %s", err)
+        for name in self._calc_start_unknown:
+            bucket: Bucket = getattr(self.state, name)
+            bucket_start = _parse_dt(bucket.start)
+            if created is not None and (bucket_start is None or created > bucket_start):
+                bucket.calc_start = dt_util.as_local(created).isoformat()
+                bucket.thermal_at_calc_start = None
+            elif created is not None:
+                # Created before the bucket began: the calculation covers all of it.
+                bucket.calc_start = bucket.start
+                bucket.thermal_at_calc_start = 0.0
+            else:
+                bucket.calc_start = bucket.start
+                bucket.thermal_at_calc_start = None
+            bucket.calc_start_estimated = True
+        self._calc_start_unknown = []
+
     def _book_calc_energy(self, heat: float, loss: float, now: datetime) -> None:
         mode = self.thermal_mode
         dhw = self._dhw_active()
         for bucket in self._buckets_for(now):
+            if bucket.calc_start is None:
+                self._mark_calc_start(bucket, now)
             bucket.calc_heat += heat
             bucket.calc_loss += loss
             if mode == MODE_CALCULATED:
@@ -1226,6 +1309,8 @@ class HeatPumpPerformanceRuntime:
                 "effective_thermal_kwh": round(bucket.eff, 6),
                 "calc_heat_kwh": round(bucket.calc_heat, 6),
                 "calc_defrost_loss_kwh": round(bucket.calc_loss, 6),
+                "calc_start": bucket.calc_start,
+                "calc_start_estimated": bucket.calc_start_estimated,
                 "dhw_thermal_kwh": round(bucket.eff_dhw, 6),
                 "dhw_net_electrical_kwh": round(bucket.net_dhw, 6),
                 "period_start": bucket.start,
@@ -1544,11 +1629,10 @@ class HeatPumpPerformanceRuntime:
             net = raw.get("net_electrical_accum")
             if net is None:
                 net = electrical - aux
-            setattr(
-                self.state,
-                name,
-                _bucket_from_dict(raw, thermal, electrical, aux, float(net)),
-            )
+            bucket = _bucket_from_dict(raw, thermal, electrical, aux, float(net))
+            setattr(self.state, name, bucket)
+            if _bucket_needs_calc_start_estimate(raw, bucket):
+                self._calc_start_unknown.append(name)
         self.state.day_key = data.get("day_key")
         self.state.month_key = data.get("month_key")
         self.state.year_key = data.get("year_key")
@@ -1672,7 +1756,26 @@ def _bucket_from_dict(raw: dict[str, Any], thermal: float, electrical: float, au
         eff=thermal if eff_raw is None else float(eff_raw),
         eff_dhw=float(raw.get("eff_dhw", 0.0) or 0.0),
         net_dhw=float(raw.get("net_dhw", 0.0) or 0.0),
+        calc_start=raw.get("calc_start"),
+        calc_start_estimated=bool(raw.get("calc_start_estimated", False)),
+        thermal_at_calc_start=(
+            None if raw.get("thermal_at_calc_start") is None else float(raw["thermal_at_calc_start"])
+        ),
     )
+
+
+def _bucket_needs_calc_start_estimate(raw: dict[str, Any], bucket: Bucket) -> bool:
+    """True for a bucket saved before ``calc_start`` existed that already holds calculated energy."""
+    return "calc_start" not in raw and (bucket.calc_heat > 0 or bucket.calc_loss > 0)
+
+
+def _parse_dt(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
 
 
 def _state_float(state: State | None) -> float | None:

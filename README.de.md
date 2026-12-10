@@ -2,7 +2,7 @@
 
 [English](README.md) | **Deutsch**
 
-**Aktuelle Version: 0.3.0**
+**Aktuelle Version: 0.3.1**
 
 Repository: https://github.com/vandecook/home-assistant-heat-pump-performance
 
@@ -100,6 +100,15 @@ Gut zu wissen:
 - `…_calc_thermal_energy` ist eine **Gesamtsumme** und wird nie zurückgesetzt.
   Vergleiche sie nicht mit dem Tageswert des Zählers, sondern nimm die
   `_daily`-Sensoren.
+- Die Berechnung kann später beginnen als der Zeitraum: Sie wurde nachträglich
+  eingerichtet, oder das Jahr wurde aus der Zähler-Historie nachgetragen (nachtragen
+  lassen sich nur Zählerstände). Die berechneten Sensoren (`…_calc_thermal_energy`,
+  `…_yearly`, `…_daily`, `…_defrost_energy`) zeigen deshalb in `calculated_since`,
+  seit wann sie zählen. Bei den Wärme-Sensoren ist
+  `meter_energy_since_calculated_kwh` die Zählerenergie über genau diese Zeit, also
+  der richtige Vergleichswert. Für Daten, die vor 0.3.1 gespeichert wurden, wird der
+  Beginn aus dem Anlagedatum der berechneten Entitäten abgeleitet
+  (`calculated_since_estimated: true`); die Zählerenergie seit dann ist unbekannt.
 - Beide Abweichungs-Sensoren bleiben *unbekannt*, solange weniger als 10 kWh
   berechnete Wärme vorliegen, weil ein Zähler in ganzen kWh über kleinere Mengen
   wenig aussagt.
