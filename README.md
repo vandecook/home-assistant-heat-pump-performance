@@ -2,7 +2,7 @@
 
 **English** | [Deutsch](README.de.md)
 
-**Current version: 0.3.0**
+**Current version: 0.3.1**
 
 Repository: https://github.com/vandecook/home-assistant-heat-pump-performance
 
@@ -96,6 +96,15 @@ Things to keep in mind:
 
 - `…_calc_thermal_energy` is a **lifetime total** and never resets. Do not compare
   it with the daily meter value; use the `_daily` sensors.
+- The calculation can start later than the period: it was configured afterwards,
+  or the year was back-filled from the meter history (only meter counters can be
+  back-filled). The calculated sensors (`…_calc_thermal_energy`, `…_yearly`,
+  `…_daily`, `…_defrost_energy`) therefore show since when they count in
+  `calculated_since`. For the heat sensors, `meter_energy_since_calculated_kwh` is
+  the meter energy over that same span, the figure to compare with. For data saved
+  before 0.3.1 the start is taken from the date the calculated entities were
+  created (`calculated_since_estimated: true`), and the meter energy since then is
+  unknown.
 - Both deviation sensors stay *unknown* below 10 kWh of calculated heat, because
   a meter that counts in whole kWh says little over smaller amounts.
 - A deviation above 10 % raises a warning in `…_plausibility`.

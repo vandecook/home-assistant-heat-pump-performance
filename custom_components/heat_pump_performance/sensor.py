@@ -120,6 +120,23 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
+def _calc_start_attributes(bucket, role: str) -> dict[str, Any]:
+    """Since when the calculation books into ``bucket``, and the meter energy since then.
+
+    The calculation may start later than the period (configured afterwards, or a
+    year back-filled from the meter history), so its energy is only comparable
+    with the meter energy over the same span.
+    """
+    attrs: dict[str, Any] = {
+        "calculated_since": bucket.calc_start,
+        "calculated_since_estimated": bucket.calc_start_estimated,
+    }
+    if role == "calc_heat":
+        meter = bucket.thermal_since_calc_start
+        attrs["meter_energy_since_calculated_kwh"] = None if meter is None else round(meter, 3)
+    return attrs
+
+
 class HeatPumpBaseSensor(SensorEntity):
     _attr_has_entity_name = True
 
@@ -294,7 +311,11 @@ class HeatPumpDailyEnergySensor(HeatPumpBaseSensor):
 
     @property
     def extra_state_attributes(self):
-        return {"period_start": self.runtime.bucket(self.period).start}
+        bucket = self.runtime.bucket(self.period)
+        attrs = {"period_start": bucket.start}
+        if self.role.startswith("calc_"):
+            attrs.update(_calc_start_attributes(bucket, self.role))
+        return attrs
 
 
 class HeatPumpSpikeCountSensor(HeatPumpBaseSensor):
@@ -423,6 +444,10 @@ class HeatPumpCalcEnergySensor(HeatPumpBaseSensor):
     @property
     def native_value(self):
         return round(getattr(self.runtime.bucket("lifetime"), self.attribute), 3)
+
+    @property
+    def extra_state_attributes(self):
+        return _calc_start_attributes(self.runtime.bucket("lifetime"), self.attribute)
 
 
 class HeatPumpDeviationSensor(HeatPumpBaseSensor):
