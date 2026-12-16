@@ -656,16 +656,20 @@ def test_run_open_at_restart_continues_or_is_dropped(rt_module):
     saved = rt.snapshot()
     assert saved["runs"]["active"]["calc"] is not None
 
-    # Restart while still running: the run continues.
+    # Restart while still running: the run is not valid across a restart, so it
+    # is dropped and counted; a later start opens a new run.
     rt2, states2, clock2 = make_runtime(rt_module, "calculated", {const.CONF_COMPRESSOR_ACTIVE: comp})
     rt2.runs.restore(saved["runs"])
     states2.set(comp, "on")
     rt2._seed_compressor()
-    assert rt2.runs.active is not None
+    assert rt2.runs.active is None and rt2.runs.discarded == 1
+    clock2.advance(600)
+    _fire(rt2, states2, clock2, comp, "off")
+    _fire(rt2, states2, clock2, comp, "on")
     clock2.advance(600)
     _fire(rt2, states2, clock2, comp, "off")
     flush(rt2, clock2)
-    assert rt2.runs.last is not None
+    assert rt2.runs.last is not None and rt2.runs.last["duration_min"] == 10.0
 
     # Restart after the compressor stopped: the end time is unknown, drop it.
     rt3, states3, _ = make_runtime(rt_module, "calculated", {const.CONF_COMPRESSOR_ACTIVE: comp})
@@ -673,6 +677,84 @@ def test_run_open_at_restart_continues_or_is_dropped(rt_module):
     states3.set(comp, "off")
     rt3._seed_compressor()
     assert rt3.runs.active is None and rt3.runs.discarded == 1
+
+
+def test_heat_per_run_from_heating_source(rt_module):
+    """Run source heating: only the floor heating flag starts and ends a run."""
+    _, const, _ = rt_module
+    heat, comp = "binary_sensor.heating", "binary_sensor.compressor"
+    rt, states, clock = make_runtime(
+        rt_module, "meter",
+        {const.CONF_RUN_SOURCE: "heating", const.CONF_HEATING_ACTIVE: heat, const.CONF_COMPRESSOR_ACTIVE: comp},
+    )
+    assert rt.run_source == "heating" and rt.run_tracking_enabled
+    _fire(rt, states, clock, heat, "off")
+    _fire(rt, states, clock, comp, "off")
+    _fire(rt, states, clock, heat, "on")
+    assert rt.runs.active is not None and rt.runs.active["meter"] == 100.0
+    clock.advance(300)
+    # The compressor starts in the middle of a heating run: the run goes on.
+    _fire(rt, states, clock, comp, "on")
+    clock.advance(300)
+    _fire(rt, states, clock, "sensor.thermal", 101.5)
+    _fire(rt, states, clock, comp, "off")
+    assert rt.runs.active is not None
+    clock.advance(300)
+    _fire(rt, states, clock, heat, "off")
+    flush(rt, clock)
+    assert rt.runs.last["duration_min"] == 15.0
+    assert rt.runs.last["heat_kwh"] == 1.5
+    # Hot water alone does not count as a heating run.
+    dhw = "binary_sensor.dhw"
+    rt.data[const.CONF_DHW_ACTIVE] = dhw
+    _fire(rt, states, clock, dhw, "on")
+    assert rt.runs.active is None and len(rt.runs.runs) == 1
+
+
+def test_run_source_does_not_change_cop_or_daily_values(rt_module):
+    """Only the run list depends on the run source; all other values stay equal."""
+    _, const, clock = rt_module
+    heat, comp = "binary_sensor.heating", "binary_sensor.compressor"
+    start_time = clock.current
+
+    def run_sequence(extra):
+        clock.current = start_time  # identical clock for both runs
+        rt, states, clock_rt = make_runtime(
+            rt_module, "calculated",
+            {const.CONF_HEATING_ACTIVE: heat, const.CONF_COMPRESSOR_ACTIVE: comp, **extra},
+        )
+        _fire(rt, states, clock_rt, heat, "off")
+        _fire(rt, states, clock_rt, comp, "off")
+        _fire(rt, states, clock_rt, heat, "on")
+        feed(rt, states, clock_rt, 600, 10, flow=0.7, supply=30, ret=25)
+        _fire(rt, states, clock_rt, comp, "on")
+        feed(rt, states, clock_rt, 600, 10, flow=0.7, supply=30, ret=25)
+        _fire(rt, states, clock_rt, comp, "off")
+        feed(rt, states, clock_rt, 600, 10, flow=0.7, supply=30, ret=25)
+        _fire(rt, states, clock_rt, heat, "off")
+        flush(rt, clock_rt)
+        snap = rt.snapshot()
+        snap.pop("runs")
+        return rt, snap
+
+    rt_comp, snap_comp = run_sequence({})
+    rt_heat, snap_heat = run_sequence({const.CONF_RUN_SOURCE: "heating"})
+    assert snap_heat == snap_comp
+    assert rt_comp.run_source == "compressor" and rt_heat.run_source == "heating"
+    # The lists differ: the compressor run ends with the compressor, the heating run with the heating flag.
+    # feed(600 s) advances 11 s per step: 660 s per call.
+    assert rt_comp.runs.last["duration_min"] == 11.0
+    assert rt_heat.runs.last["duration_min"] == 33.0
+
+
+def test_run_source_defaults_to_compressor(rt_module):
+    _, const, _ = rt_module
+    rt, _, _ = make_runtime(
+        rt_module, "meter",
+        {const.CONF_HEATING_ACTIVE: "binary_sensor.heating", const.CONF_COMPRESSOR_ACTIVE: "binary_sensor.compressor"},
+    )
+    assert rt.run_source == "compressor"
+    assert rt._run_sources() == ["binary_sensor.compressor"]
 
 
 def test_compressor_flag_shared_with_heating_flag(rt_module):

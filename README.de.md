@@ -194,6 +194,12 @@ im optionalen Eingang **Verdichter läuft** ein eigenes Signal gewählt werden; 
 hat dann Vorrang. Ein kurzer Wechsel Heizen → Warmwasser (beide Flags kurz aus)
 beendet den Lauf nicht: ein Stopp zählt erst, wenn er 15 s anhält.
 
+**Laufbezug** (Option, Standard `compressor` = Verhalten wie oben): Bei `heating`
+ist ein Lauf die Zeit, in der der Eingang **Heizbetrieb aktiv** an ist, z. B. der
+Sensor „Fußbodenheizung läuft“ des Add-ons. Verdichter und Warmwasser starten und
+beenden dann keinen Lauf. Der Laufbezug ändert nur die Laufliste und den letzten
+Lauf; Arbeitszahlen, Summen und Tageswerte hängen nicht davon ab.
+
 - Beim Wechsel auf „läuft“ werden Startzeit und Zählerstand des
   Wärmemengenzählers gemerkt, beim Wechsel auf „läuft nicht“ wird die Differenz
   gebildet. Es zählt der akzeptierte (plausibilitätsgeprüfte) Zählerstand.
@@ -205,10 +211,13 @@ beendet den Lauf nicht: ein Stopp zählt erst, wenn er 15 s anhält.
 - Mit Durchfluss/Vorlauf/Rücklauf steht pro Lauf zusätzlich die **berechnete**
   Netto-Wärme (`calc_heat_kwh`, Wärme minus Abtauverlust). Sie löst viel feiner auf
   als ein Zähler mit 1-kWh-Schritten, der bei kurzen Läufen nur ganze kWh zeigt.
-- `unavailable`/`unknown` beenden keinen Lauf. Die Liste und ein gerade laufender
-  Lauf werden im Speicher der Integration abgelegt und überstehen einen Neustart.
-  Ist der Verdichter nach dem Neustart aus, wird der offene Lauf verworfen, weil
-  sein Ende unbekannt ist.
+- Ein Lauf ohne gültigen Zählerstand an Anfang oder Ende, mit einem Zähler, der
+  nur an einem Ende bekannt ist, oder mit einem Zähler, der rückwärts lief, wird
+  verworfen (gezählt), nie mit Null gebucht.
+- `unavailable`/`unknown` beenden keinen Lauf. Die Liste wird im Speicher der
+  Integration abgelegt und überlebt einen Neustart. Ein beim Neustart noch
+  laufender Lauf wird verworfen, weil Anfang und Ende nicht zusammen geprüft
+  werden können.
 
 Sensor `…_heat_last_run` („Wärme letzter Lauf“, kWh) mit den Attributen `start`,
 `end`, `duration_min`, `calc_heat_kwh`, `defrost_count`, `defrost_min`,

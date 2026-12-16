@@ -58,6 +58,7 @@
           "defrost_min_duration_s": "Abtauen: Mindestdauer (s)",
           "ref_cop_cold": "Hersteller-COP bei -7 °C Außen / 35 °C Vorlauf",
           "ref_cop_warm": "Hersteller-COP bei 2 °C Außen / 35 °C Vorlauf",
+          "run_source": "Wärme pro Lauf: Was als Lauf zählt",
           "run_min_duration_s": "Wärme pro Lauf: Mindestlaufzeit (s)",
           "run_history_size": "Wärme pro Lauf: Anzahl gespeicherter Läufe"
         }
@@ -68,7 +69,8 @@
       "invalid_mm_dd": "Format MM-TT verwenden, z. B. 10-01.",
       "calc_inputs_incomplete": "Durchfluss, Vorlauf- und Rücklauftemperatur müssen gemeinsam angegeben werden.",
       "defrost_flag_required": "Die Quelle Wärmepumpe benötigt den Eingang „Abtauen aktiv“.",
-      "calc_inputs_required": "Dieser Modus benötigt Durchfluss, Vorlauf- und Rücklauftemperatur."
+      "calc_inputs_required": "Dieser Modus benötigt Durchfluss, Vorlauf- und Rücklauftemperatur.",
+      "heating_active_required": "Der Laufbezug „Fußbodenheizung läuft“ benötigt den Eingang „Heizbetrieb aktiv“."
     }
   },
   "options": {
@@ -127,6 +129,7 @@
           "heating_season_enabled": "Heizperioden-Arbeitszahl aktivieren",
           "heating_season_start": "Beginn Heizperiode (MM-TT)",
           "heating_season_end": "Ende Heizperiode (MM-TT)",
+          "run_source": "Wärme pro Lauf: Was als Lauf zählt",
           "run_min_duration_s": "Wärme pro Lauf: Mindestlaufzeit (s)",
           "run_history_size": "Wärme pro Lauf: Anzahl gespeicherter Läufe"
         },
@@ -137,7 +140,8 @@
     "error": {
       "calc_inputs_incomplete": "Durchfluss, Vorlauf- und Rücklauftemperatur müssen gemeinsam angegeben werden.",
       "defrost_flag_required": "Die Quelle Wärmepumpe benötigt den Eingang „Abtauen aktiv“.",
-      "calc_inputs_required": "Dieser Modus benötigt Durchfluss, Vorlauf- und Rücklauftemperatur."
+      "calc_inputs_required": "Dieser Modus benötigt Durchfluss, Vorlauf- und Rücklauftemperatur.",
+      "heating_active_required": "Der Laufbezug „Fußbodenheizung läuft“ benötigt den Eingang „Heizbetrieb aktiv“."
     }
   },
   "selector": {
@@ -152,6 +156,12 @@
         "from_now": "Ab jetzt",
         "full_year": "Gesamtes Jahr ab 1. Januar (wenn Recorder-Historie verfügbar)",
         "partial_year": "Teiljahr ab gewähltem Datum"
+      }
+    },
+    "run_source": {
+      "options": {
+        "compressor": "Verdichter läuft (Standard)",
+        "heating": "Fußbodenheizung läuft (Eingang Heizbetrieb aktiv)"
       }
     },
     "defrost_source": {

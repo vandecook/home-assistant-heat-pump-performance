@@ -79,6 +79,10 @@ from .const import (
     CONF_DHW_ACTIVE,
     CONF_RUN_HISTORY_SIZE,
     CONF_RUN_MIN_DURATION,
+    CONF_RUN_SOURCE,
+    DEFAULT_RUN_SOURCE,
+    RUN_SOURCE_COMPRESSOR,
+    RUN_SOURCE_HEATING,
     DEFAULT_RUN_HISTORY_SIZE,
     DEFAULT_RUN_MIN_DURATION_S,
     CONF_ELECTRICAL_ENERGY,
@@ -575,19 +579,28 @@ class HeatPumpPerformanceRuntime:
     def run_tracking_enabled(self) -> bool:
         return bool(self._run_sources())
 
-    def _run_sources(self) -> list[str]:
-        """Flags that tell whether the compressor runs.
+    def _heating_run_source(self) -> bool:
+        return self.data.get(CONF_RUN_SOURCE, DEFAULT_RUN_SOURCE) == RUN_SOURCE_HEATING
 
-        An explicit "compressor running" input wins. Without it, the compressor
-        runs while heating or domestic hot water is active.
+    def _run_sources(self) -> list[str]:
+        """Flags that define a run.
+
+        Run source "heating": the floor heating flag alone; the compressor and
+        hot water do not start or end a run. Otherwise an explicit "compressor
+        running" input wins. Without it, the compressor runs while heating or
+        domestic hot water is active.
         """
+        if self._heating_run_source():
+            return [self.data[CONF_HEATING_ACTIVE]] if self.data.get(CONF_HEATING_ACTIVE) else []
         if self.data.get(CONF_COMPRESSOR_ACTIVE):
             return [self.data[CONF_COMPRESSOR_ACTIVE]]
         return [self.data[key] for key in (CONF_HEATING_ACTIVE, CONF_DHW_ACTIVE) if self.data.get(key)]
 
     @property
     def run_source(self) -> str:
-        return "compressor" if self.data.get(CONF_COMPRESSOR_ACTIVE) else "heating_or_dhw"
+        if self._heating_run_source():
+            return RUN_SOURCE_HEATING
+        return RUN_SOURCE_COMPRESSOR if self.data.get(CONF_COMPRESSOR_ACTIVE) else "heating_or_dhw"
 
     @property
     def compressor_on(self) -> bool | None:
@@ -634,8 +647,9 @@ class HeatPumpPerformanceRuntime:
         """Align the restored run with the compressor state after a restart."""
         on = self._running_now()
         self._compressor_on = on
-        if self.runs.active is not None and on is False:
-            # The stop happened while Home Assistant was down: end time unknown.
+        if self.runs.active is not None:
+            # A run open across a restart is not valid: the stop (or the counter
+            # readings in between) were not seen. Drop it; the next start opens a new run.
             self.runs.cancel()
 
     def _run_sample_entities(self) -> set[str]:

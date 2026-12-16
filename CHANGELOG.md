@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+**New**
+
+- Heat per run: option *Run source* (`compressor`, default, as before; `heating`).
+  With `heating` a run is the time in which *Heating active* is on (e.g. the floor
+  heating sensor of the add-on); the compressor and hot water do not start or end a
+  run. Only the run list and the last run depend on it.
+
+**Changed**
+
+- Heat per run: a run without a valid meter reading at both ends, with a counter
+  known at only one end, or with a meter that went backwards is discarded and
+  counted, instead of being stored with an empty or zero value.
+- Heat per run: a run that is still open at a restart is discarded (counted),
+  instead of being continued across the restart.
+
 ## 0.4.0
 
 **New**

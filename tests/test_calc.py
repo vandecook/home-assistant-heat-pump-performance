@@ -394,14 +394,55 @@ def test_run_tracker_discards_short_runs():
     assert t.runs == [] and t.discarded == 1 and t.active is None
 
 
-def test_run_tracker_missing_readings_and_counter_reset():
+def test_run_tracker_discards_missing_meter_and_counter_reset():
+    """Invalid runs are dropped and counted, never booked with a zero or None."""
     t = calc.RunTracker(min_duration_s=0)
     t.start(0, "s", _readings(None))
-    run = t.stop(600, "e", _readings(5))
-    assert run["heat_kwh"] is None and run["calc_heat_kwh"] is None
-    assert "defrost_count" not in run
+    assert t.stop(600, "e", _readings(5)) is None
     t.start(700, "s", _readings(500))
-    assert t.stop(1300, "e", _readings(3))["heat_kwh"] is None
+    assert t.stop(1300, "e", _readings(3)) is None
+    t.start(1400, "s", _readings(10))
+    assert t.stop(2000, "e", _readings(None)) is None
+    assert t.runs == [] and t.discarded == 3
+
+
+def test_run_tracker_discards_counter_known_at_one_end_only():
+    t = calc.RunTracker(min_duration_s=0)
+    t.start(0, "s", _readings(1.0, calc=None))
+    assert t.stop(600, "e", _readings(2.0, calc=3.0)) is None
+    assert t.runs == [] and t.discarded == 1
+
+
+def test_run_tracker_keeps_run_without_calculation_or_defrost_counters():
+    """Counters that are not configured are None at both ends: the run is valid."""
+    t = calc.RunTracker(min_duration_s=0)
+    t.start(0, "s", _readings(1.0))
+    run = t.stop(600, "e", _readings(2.5))
+    assert run["heat_kwh"] == 1.5 and run["calc_heat_kwh"] is None
+    assert "defrost_count" not in run and "defrost_min" not in run
+
+
+def test_run_tracker_run_across_midnight():
+    """Only timestamps matter: a run from 23:50 to 00:20 is one run of 30 minutes."""
+    midnight = 1_800_000_000.0  # any epoch value; the day boundary is inside the run
+    t = calc.RunTracker(min_duration_s=120)
+    t.start(midnight - 600, "2026-12-15T23:50:00", _readings(10.0))
+    run = t.stop(midnight + 1200, "2026-12-16T00:20:00", _readings(11.5))
+    assert run["start"] == "2026-12-15T23:50:00"
+    assert run["end"] == "2026-12-16T00:20:00"
+    assert run["duration_min"] == 30.0
+    assert run["heat_kwh"] == 1.5
+    assert len(t.runs) == 1
+
+
+def test_run_tracker_restart_mid_run_is_dropped():
+    """A run open across a restart has no valid stop: cancel counts it as discarded."""
+    t = calc.RunTracker(min_duration_s=0)
+    t.start(0, "s", _readings(1.0))
+    t2 = calc.RunTracker(min_duration_s=0)
+    t2.restore(t.to_dict())
+    t2.cancel()
+    assert t2.active is None and t2.runs == [] and t2.discarded == 1
 
 
 def test_run_tracker_roundtrip():

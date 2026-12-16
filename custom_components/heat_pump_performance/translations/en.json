@@ -58,6 +58,7 @@
           "defrost_min_duration_s": "Defrost: must last at least (s)",
           "ref_cop_cold": "Manufacturer COP at -7 °C outdoor / 35 °C flow",
           "ref_cop_warm": "Manufacturer COP at 2 °C outdoor / 35 °C flow",
+          "run_source": "Heat per run: what counts as a run",
           "run_min_duration_s": "Heat per run: minimum run duration (s)",
           "run_history_size": "Heat per run: number of runs kept"
         }
@@ -68,7 +69,8 @@
       "invalid_mm_dd": "Use MM-DD, for example 10-01.",
       "calc_inputs_incomplete": "Flow rate, supply temperature and return temperature must be set together.",
       "defrost_flag_required": "The heat pump source needs the \"Defrost active\" input.",
-      "calc_inputs_required": "This mode needs flow rate, supply temperature and return temperature."
+      "calc_inputs_required": "This mode needs flow rate, supply temperature and return temperature.",
+      "heating_active_required": "Run source \"Floor heating running\" needs the \"Heating active\" input."
     }
   },
   "options": {
@@ -127,6 +129,7 @@
           "heating_season_enabled": "Enable heating-season working ratio",
           "heating_season_start": "Heating season start (MM-DD)",
           "heating_season_end": "Heating season end (MM-DD)",
+          "run_source": "Heat per run: what counts as a run",
           "run_min_duration_s": "Heat per run: minimum run duration (s)",
           "run_history_size": "Heat per run: number of runs kept"
         },
@@ -137,7 +140,8 @@
     "error": {
       "calc_inputs_incomplete": "Flow rate, supply temperature and return temperature must be set together.",
       "defrost_flag_required": "The heat pump source needs the \"Defrost active\" input.",
-      "calc_inputs_required": "This mode needs flow rate, supply temperature and return temperature."
+      "calc_inputs_required": "This mode needs flow rate, supply temperature and return temperature.",
+      "heating_active_required": "Run source \"Floor heating running\" needs the \"Heating active\" input."
     }
   },
   "selector": {
@@ -152,6 +156,12 @@
         "from_now": "Start from now",
         "full_year": "Full year (January 1, if Recorder history is available)",
         "partial_year": "Partial year from selected date"
+      }
+    },
+    "run_source": {
+      "options": {
+        "compressor": "Compressor running (default)",
+        "heating": "Floor heating running (heating active input)"
       }
     },
     "defrost_source": {
