@@ -16,6 +16,23 @@
   duration). The list is persisted and survives restarts; the number of runs kept
   is an option (default 20).
 
+**Diagnostics**
+
+- The defrost flag mismatch is an **info** note (`info`), no longer a warning. The
+  health state only changes for findings that affect the numbers. The energy was
+  never changed by the flag: it follows the sign of the power.
+- The flag mismatch is counted over the last 30 days (`defrost.flag.window`,
+  `mismatch_pct_30d`) instead of over the lifetime, so a fixed cause clears itself.
+- `impact_kwh` shows the energy effect per finding (meter vs. calculation, lifetime
+  defrost loss, flag mismatch = 0).
+- `missing_inputs_24h`: missing-input rejects in the last 24 hours.
+- The `…_plausibility` attributes are a small, rounded summary, so the recorder and
+  InfluxDB only get a new state when something changes. Full details are in the
+  diagnostics download.
+
+Limitation: if the meter reports the last kWh only after the stop, that kWh is
+credited to the next run.
+
 ## 0.3.1
 
 **New**
