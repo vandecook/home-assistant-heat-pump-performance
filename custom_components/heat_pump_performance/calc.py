@@ -856,7 +856,13 @@ class RunTracker:
             self.discarded += 1
 
     def stop(self, ts: float, iso: str, readings: dict[str, float | None]) -> dict[str, Any] | None:
-        """End the active run; return the stored run, or None if discarded."""
+        """End the active run; return the stored run, or None if discarded.
+
+        A run is discarded (never booked with a zero or missing value) when it is
+        shorter than the minimum, when the heat meter is missing at either end,
+        when a counter is known at only one end, or when the meter went backwards
+        (replaced or reset during the run).
+        """
         active, self.active = self.active, None
         if active is None:
             return None
@@ -871,10 +877,13 @@ class RunTracker:
                 return None
             return float(end) - float(begin)
 
+        one_sided = any(
+            (active.get(key) is None) != (readings.get(key) is None) for key in RUN_READINGS
+        )
         heat = diff("meter")
-        if heat is not None and heat < 0:
-            # Counter replaced or reset during the run: the difference is meaningless.
-            heat = None
+        if one_sided or heat is None or heat < 0:
+            self.discarded += 1
+            return None
         calc = diff("calc")
         defrost_count = diff("defrost_count")
         defrost_s = diff("defrost_s")

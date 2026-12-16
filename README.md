@@ -188,6 +188,12 @@ signal in the optional input **Compressor running**; it then takes precedence. A
 short switch heating → hot water (both flags off for a moment) does not end the
 run: a stop only counts once it lasts 15 s.
 
+**Run source** (option, default `compressor` = behaviour above): with `heating`
+a run is the time in which the input **Heating active** is on, e.g. the
+"floor heating running" sensor of the add-on. The compressor and hot water then
+neither start nor end a run. The run source changes only the run list and the
+last run; COP, totals and daily values do not depend on it.
+
 - When the flag turns on, the start time and the heat meter reading are stored;
   when it turns off, the difference is formed. The accepted (plausibility-checked)
   meter reading is used.
@@ -199,9 +205,12 @@ run: a stop only counts once it lasts 15 s.
 - With flow/supply/return configured, each run also carries the **calculated**
   net heat (`calc_heat_kwh`, heat minus defrost loss). It resolves much finer than
   a meter with 1 kWh steps, which shows only whole kWh for short runs.
-- `unavailable`/`unknown` do not end a run. The list and a run in progress are
-  kept in the integration's storage and survive a restart. If the compressor is
-  off after the restart, the open run is dropped because its end is unknown.
+- A run without a valid meter reading at both ends, with a counter known at only
+  one end, or with a meter that went backwards is discarded (counted), never booked
+  as zero.
+- `unavailable`/`unknown` do not end a run. The list is kept in the integration's
+  storage and survives a restart. A run still open at a restart is discarded,
+  because its start and end cannot be checked together.
 
 Sensor `…_heat_last_run` ("Wärme letzter Lauf", kWh) with the attributes `start`,
 `end`, `duration_min`, `calc_heat_kwh`, `defrost_count`, `defrost_min`,

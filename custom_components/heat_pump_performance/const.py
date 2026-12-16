@@ -95,7 +95,14 @@ FLOW_UNITS = ["m³/h", "l/min", "l/h"]
 
 # Heat per compressor run (v0.4.0).
 CONF_COMPRESSOR_ACTIVE = "compressor_active"
+CONF_RUN_SOURCE = "run_source"
 CONF_RUN_MIN_DURATION = "run_min_duration_s"
 CONF_RUN_HISTORY_SIZE = "run_history_size"
+# Which flag defines a "run" for the run list: the compressor (default, as
+# before) or the floor heating circuit (heating_active only).
+RUN_SOURCE_COMPRESSOR = "compressor"
+RUN_SOURCE_HEATING = "heating"
+RUN_SOURCES = [RUN_SOURCE_COMPRESSOR, RUN_SOURCE_HEATING]
+DEFAULT_RUN_SOURCE = RUN_SOURCE_COMPRESSOR
 DEFAULT_RUN_MIN_DURATION_S = 120
 DEFAULT_RUN_HISTORY_SIZE = 20

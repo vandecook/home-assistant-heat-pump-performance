@@ -61,9 +61,13 @@ from .const import (
     MODE_METER,
     CONF_RUN_HISTORY_SIZE,
     CONF_RUN_MIN_DURATION,
+    CONF_RUN_SOURCE,
     DEFAULT_RUN_HISTORY_SIZE,
     DEFAULT_RUN_MIN_DURATION_S,
+    DEFAULT_RUN_SOURCE,
     POWER_UNITS,
+    RUN_SOURCE_HEATING,
+    RUN_SOURCES,
     SYSTEM_HP,
     SYSTEM_TYPES,
     THERMAL_MODES,
@@ -169,6 +173,13 @@ def _calc_settings_schema(data: dict[str, Any]) -> dict[Any, Any]:
         ),
         vol.Required(CONF_DEFROST_DELTA_T, default=value(CONF_DEFROST_DELTA_T, 0.5)): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=10)),
         vol.Required(CONF_DEFROST_MIN_DURATION, default=value(CONF_DEFROST_MIN_DURATION, 60)): vol.All(vol.Coerce(float), vol.Range(min=5, max=600)),
+        vol.Required(CONF_RUN_SOURCE, default=value(CONF_RUN_SOURCE, DEFAULT_RUN_SOURCE)): selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=RUN_SOURCES,
+                mode=selector.SelectSelectorMode.DROPDOWN,
+                translation_key="run_source",
+            )
+        ),
         vol.Required(CONF_RUN_MIN_DURATION, default=value(CONF_RUN_MIN_DURATION, DEFAULT_RUN_MIN_DURATION_S)): vol.All(vol.Coerce(float), vol.Range(min=0, max=7200)),
         vol.Required(CONF_RUN_HISTORY_SIZE, default=value(CONF_RUN_HISTORY_SIZE, DEFAULT_RUN_HISTORY_SIZE)): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
     }
@@ -190,6 +201,8 @@ def _validate_calc_settings(data: dict[str, Any], errors: dict[str, str]) -> Non
         errors[CONF_THERMAL_MODE] = "calc_inputs_required"
     if data.get(CONF_DEFROST_SOURCE) == DEFROST_SOURCE_HEAT_PUMP and not data.get(CONF_DEFROST_ACTIVE):
         errors[CONF_DEFROST_SOURCE] = "defrost_flag_required"
+    if data.get(CONF_RUN_SOURCE) == RUN_SOURCE_HEATING and not data.get(CONF_HEATING_ACTIVE):
+        errors[CONF_RUN_SOURCE] = "heating_active_required"
 
 
 class HeatPumpPerformanceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
