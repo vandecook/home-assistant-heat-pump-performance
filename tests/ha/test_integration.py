@@ -224,6 +224,9 @@ async def test_heat_per_run_sensor(hass: HomeAssistant, freezer) -> None:
     await hass.async_block_till_done()
     hass.states.async_set("binary_sensor.compressor", "off")
     await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=20))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
 
     state = hass.states.get("sensor.wp_hp_heat_last_run")
     assert float(state.state) == pytest.approx(2.0)
@@ -232,6 +235,14 @@ async def test_heat_per_run_sensor(hass: HomeAssistant, freezer) -> None:
     assert len(state.attributes["runs"]) == 1
 
 
-async def test_no_run_sensor_without_compressor(hass: HomeAssistant) -> None:
+async def test_no_run_sensor_without_flags(hass: HomeAssistant) -> None:
     await _setup(hass)
     assert hass.states.get("sensor.wp_hp_heat_last_run") is None
+
+
+async def test_run_sensor_from_heating_flag(hass: HomeAssistant) -> None:
+    hass.states.async_set("binary_sensor.heating", "off")
+    await _setup(hass, {"heating_active": "binary_sensor.heating"})
+    state = hass.states.get("sensor.wp_hp_heat_last_run")
+    assert state is not None
+    assert state.attributes["run_source"] == "heating_or_dhw"

@@ -612,12 +612,14 @@ def test_heat_per_run(rt_module):
     _fire(rt, states, clock, comp, "unavailable")  # dropout: run continues
     assert rt.runs.active is not None
     _fire(rt, states, clock, comp, "off")
+    flush(rt, clock)
     assert rt.runs.last["heat_kwh"] == 2.0
     assert rt.runs.last["duration_min"] == 20.0
     # Too short: discarded.
     _fire(rt, states, clock, comp, "on")
     clock.advance(60)
     _fire(rt, states, clock, comp, "off")
+    flush(rt, clock)
     assert len(rt.runs.runs) == 1 and rt.runs.discarded == 1
     # The list survives a restart.
     saved = rt.snapshot()
@@ -644,6 +646,7 @@ def test_run_open_at_restart_continues_or_is_dropped(rt_module):
     assert rt2.runs.active is not None
     clock2.advance(600)
     _fire(rt2, states2, clock2, comp, "off")
+    flush(rt2, clock2)
     assert rt2.runs.last is not None
 
     # Restart after the compressor stopped: the end time is unknown, drop it.
@@ -664,4 +667,36 @@ def test_compressor_flag_shared_with_heating_flag(rt_module):
     _fire(rt, states, clock, flag, "on")
     clock.advance(300)
     _fire(rt, states, clock, flag, "off")
+    flush(rt, clock)
     assert rt.runs.last["duration_min"] == 5.0
+    assert rt.run_source == "compressor"
+
+
+def test_runs_from_heating_and_dhw_flags_without_compressor_input(rt_module):
+    _, const, _ = rt_module
+    heat, dhw = "binary_sensor.heating", "binary_sensor.dhw"
+    rt, states, clock = make_runtime(
+        rt_module, "meter", {const.CONF_HEATING_ACTIVE: heat, const.CONF_DHW_ACTIVE: dhw}
+    )
+    assert rt.run_tracking_enabled and rt.run_source == "heating_or_dhw"
+    _fire(rt, states, clock, dhw, "off")
+    _fire(rt, states, clock, heat, "off")
+    _fire(rt, states, clock, heat, "on")
+    assert rt.runs.active is not None
+    clock.advance(600)
+    # Heating -> hot water within one compressor run: both flags off for a moment.
+    _fire(rt, states, clock, heat, "off")
+    _fire(rt, states, clock, dhw, "on")
+    flush(rt, clock)
+    assert rt.runs.active is not None and rt.runs.runs == []
+    clock.advance(600)
+    _fire(rt, states, clock, "sensor.thermal", 103)
+    _fire(rt, states, clock, dhw, "off")
+    flush(rt, clock)
+    assert rt.runs.last["heat_kwh"] == 3.0
+    assert rt.runs.last["duration_min"] == 20.0
+
+
+def test_no_run_tracking_without_flags(rt_module):
+    rt, _, _ = make_runtime(rt_module, "meter")
+    assert not rt.run_tracking_enabled

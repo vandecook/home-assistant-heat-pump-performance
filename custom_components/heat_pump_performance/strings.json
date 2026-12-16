@@ -20,7 +20,7 @@
           "supply_temp": "Supply (flow) temperature",
           "return_temp": "Return temperature",
           "outdoor_temp": "Outdoor temperature (optional, for the reference COP)",
-          "compressor_active": "Compressor running (optional: heat per run)"
+          "compressor_active": "Compressor running (optional; default: heating or hot water active)"
         }
       },
       "units": {
@@ -91,7 +91,7 @@
           "supply_temp": "Supply (flow) temperature",
           "return_temp": "Return temperature",
           "outdoor_temp": "Outdoor temperature (optional, for the reference COP)",
-          "compressor_active": "Compressor running (optional: heat per run)"
+          "compressor_active": "Compressor running (optional; default: heating or hot water active)"
         }
       },
       "units": {

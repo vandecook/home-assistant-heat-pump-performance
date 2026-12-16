@@ -20,7 +20,7 @@
           "supply_temp": "Vorlauftemperatur",
           "return_temp": "Rücklauftemperatur",
           "outdoor_temp": "Außentemperatur (optional, für Referenz-Arbeitszahl)",
-          "compressor_active": "Verdichter läuft (optional: Wärme pro Lauf)"
+          "compressor_active": "Verdichter läuft (optional; sonst Heizen oder Warmwasser aktiv)"
         }
       },
       "units": {
@@ -93,7 +93,7 @@
           "heating_active": "Heizbetrieb aktiv",
           "dhw_active": "Warmwasseraufbereitung aktiv",
           "defrost_active": "Abtauen aktiv (optional: Gegenprüfung oder Quelle für die Abtauanzahl)",
-          "compressor_active": "Verdichter läuft (optional: Wärme pro Lauf)"
+          "compressor_active": "Verdichter läuft (optional; sonst Heizen oder Warmwasser aktiv)"
         },
         "description": "Quell-Entitäten ändern. Für numerische Eingänge können Sensor-, input_number- und number-Entitäten verwendet werden. Beim Wechsel einer Energiequelle wird dieser Eingang neu referenziert; bereits aufsummierte Periodenwerte bleiben erhalten."
       },

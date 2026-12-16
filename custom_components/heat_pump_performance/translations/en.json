@@ -20,7 +20,7 @@
           "supply_temp": "Supply (flow) temperature",
           "return_temp": "Return temperature",
           "outdoor_temp": "Outdoor temperature (optional, for the reference COP)",
-          "compressor_active": "Compressor running (optional: heat per run)"
+          "compressor_active": "Compressor running (optional; default: heating or hot water active)"
         }
       },
       "units": {
@@ -93,7 +93,7 @@
           "heating_active": "Heating active",
           "dhw_active": "Domestic hot water active",
           "defrost_active": "Defrost active (optional: cross-check or source of the defrost count)",
-          "compressor_active": "Compressor running (optional: heat per run)"
+          "compressor_active": "Compressor running (optional; default: heating or hot water active)"
         },
         "description": "Change the source entities. Sensor, input_number and number entities can be used for numeric inputs. Changing an energy source rebases that input and does not reset already accumulated period values."
       },

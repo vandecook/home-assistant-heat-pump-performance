@@ -118,6 +118,9 @@ CALC_TICK_S = 30
 # combinations (e.g. new supply with old return) and reject them as glitches.
 # Inputs are therefore collected and evaluated once, this long after the first.
 CALC_DEBOUNCE_S = 1.0
+# Heating and hot-water flags can both be off for a moment when the operating
+# mode switches during a compressor run; a stop only counts after this long.
+RUN_STOP_CONFIRM_S = 15.0
 # Self-calculated energy only lives in memory between meter steps; persist it
 # at most this often.
 SAVE_INTERVAL_S = 300.0
@@ -314,6 +317,7 @@ class HeatPumpPerformanceRuntime:
         )
         # Last known compressor state (None until a valid state was seen).
         self._compressor_on: bool | None = None
+        self._run_stop_unsub: Callable[[], None] | None = None
 
     @property
     def defrost_from_heat_pump(self) -> bool:
@@ -379,7 +383,7 @@ class HeatPumpPerformanceRuntime:
             self._defrost_flag.seed(dt_util.now().timestamp(), bool(self.is_on(self.data[CONF_DEFROST_ACTIVE])))
         entities.extend(self._calc_roles)
         if self.run_tracking_enabled:
-            entities.append(self.data[CONF_COMPRESSOR_ACTIVE])
+            entities.extend(e for e in self._run_sources() if e not in entities)
             self._seed_compressor()
         self._unsub = async_track_state_change_event(
             self.hass, entities, self._async_state_changed
@@ -404,6 +408,9 @@ class HeatPumpPerformanceRuntime:
         if self._eval_unsub:
             self._eval_unsub()
             self._eval_unsub = None
+        if self._run_stop_unsub:
+            self._run_stop_unsub()
+            self._run_stop_unsub = None
         for unsub in self._unsub_timers:
             unsub()
         self._unsub_timers = []
@@ -434,8 +441,8 @@ class HeatPumpPerformanceRuntime:
         entity_id = event.data["entity_id"]
         new_state: State | None = event.data.get("new_state")
 
-        if self.run_tracking_enabled and entity_id == self.data[CONF_COMPRESSOR_ACTIVE]:
-            self._on_compressor_state(new_state, now)
+        if self.run_tracking_enabled and entity_id in self._run_sources():
+            self._on_compressor_state(now)
             if entity_id not in self._other_inputs():
                 self._notify()
                 return
@@ -547,14 +554,28 @@ class HeatPumpPerformanceRuntime:
     # --- Heat per compressor run -------------------------------------------
     @property
     def run_tracking_enabled(self) -> bool:
-        return bool(self.data.get(CONF_COMPRESSOR_ACTIVE))
+        return bool(self._run_sources())
+
+    def _run_sources(self) -> list[str]:
+        """Flags that tell whether the compressor runs.
+
+        An explicit "compressor running" input wins. Without it, the compressor
+        runs while heating or domestic hot water is active.
+        """
+        if self.data.get(CONF_COMPRESSOR_ACTIVE):
+            return [self.data[CONF_COMPRESSOR_ACTIVE]]
+        return [self.data[key] for key in (CONF_HEATING_ACTIVE, CONF_DHW_ACTIVE) if self.data.get(key)]
+
+    @property
+    def run_source(self) -> str:
+        return "compressor" if self.data.get(CONF_COMPRESSOR_ACTIVE) else "heating_or_dhw"
 
     @property
     def compressor_on(self) -> bool | None:
         return self._compressor_on
 
     def _other_inputs(self) -> set[str]:
-        """Inputs besides the compressor flag (it may double as one of them)."""
+        """Inputs besides the run flag (it may double as one of them)."""
         keys = (
             CONF_THERMAL_ENERGY, CONF_ELECTRICAL_ENERGY, CONF_AUX_ENERGY,
             CONF_ELECTRICAL_POWER, CONF_AUX_POWER, CONF_HEATING_ACTIVE,
@@ -568,6 +589,15 @@ class HeatPumpPerformanceRuntime:
         if state is None or state.state.lower() in ("unavailable", "unknown", ""):
             return None
         return state.state.lower() in {"on", "true", "1", "heat", "heating", "active"}
+
+    def _running_now(self) -> bool | None:
+        """Compressor state from the run flags; None while it cannot be told."""
+        values = [self._flag_value(self.hass.states.get(e)) for e in self._run_sources()]
+        if any(values):
+            return True
+        if values and all(v is False for v in values):
+            return False
+        return None
 
     def _run_readings(self) -> dict[str, float | None]:
         """Counter readings at the start or end of a run."""
@@ -583,24 +613,40 @@ class HeatPumpPerformanceRuntime:
 
     def _seed_compressor(self) -> None:
         """Align the restored run with the compressor state after a restart."""
-        on = self._flag_value(self.hass.states.get(self.data[CONF_COMPRESSOR_ACTIVE]))
+        on = self._running_now()
         self._compressor_on = on
         if self.runs.active is not None and on is False:
             # The stop happened while Home Assistant was down: end time unknown.
             self.runs.cancel()
 
-    def _on_compressor_state(self, new_state: State | None, now: datetime) -> None:
-        on = self._flag_value(new_state)
+    def _on_compressor_state(self, now: datetime) -> None:
+        on = self._running_now()
         if on is None:
             # Dropouts neither start nor end a run.
             return
         previous, self._compressor_on = self._compressor_on, on
-        if on and previous is False and self.runs.active is None:
-            self.runs.start(now.timestamp(), now.isoformat(), self._run_readings())
-            self._schedule_save()
-        elif not on and self.runs.active is not None:
-            self.runs.stop(now.timestamp(), now.isoformat(), self._run_readings())
-            self._schedule_save()
+        if on:
+            if self._run_stop_unsub is not None:
+                # Off only for a moment (e.g. heating -> hot water): same run.
+                self._run_stop_unsub()
+                self._run_stop_unsub = None
+            elif previous is False and self.runs.active is None:
+                self.runs.start(now.timestamp(), now.isoformat(), self._run_readings())
+                self._schedule_save()
+        elif self.runs.active is not None and self._run_stop_unsub is None:
+            # Confirm the stop a moment later; book it with the stop time and
+            # the readings of this moment.
+            ts, iso, readings = now.timestamp(), now.isoformat(), self._run_readings()
+
+            async def _confirm(_now: datetime) -> None:
+                self._run_stop_unsub = None
+                if self._compressor_on is not False or self.runs.active is None:
+                    return  # running again: the same run continues
+                self.runs.stop(ts, iso, readings)
+                self._schedule_save()
+                self._notify()
+
+            self._run_stop_unsub = async_call_later(self.hass, RUN_STOP_CONFIRM_S, _confirm)
 
     def _book_meter_delta(self, role: str, delta: float, now: datetime) -> None:
         bucket_role = {

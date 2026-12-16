@@ -4,8 +4,11 @@
 
 **New**
 
-- Heat per compressor run: new optional input *Compressor running*. On every
-  start the heat meter reading is stored, on every stop the difference is booked.
+- Heat per compressor run: a run is the time in which heating or hot water is
+  active (existing inputs). The optional input *Compressor running* overrides
+  this for systems whose flags do not follow the compressor. On every start the
+  heat meter reading is stored, on every stop the difference is booked; a stop
+  counts after 15 s, so a switch heating → hot water stays one run.
   Runs shorter than the minimum run duration (option, default 120 s) are
   discarded.
 - New sensor `…_heat_last_run` (kWh) with the recent runs in the attribute `runs`

@@ -51,7 +51,7 @@ und Einheiten lassen sich später in den Optionen ändern.
 | Vorlauftemperatur | nein* | berechnete Wärme |
 | Rücklauftemperatur | nein* | berechnete Wärme |
 | Außentemperatur | nein | nur für den Referenz-COP des Herstellers |
-| Verdichter läuft | nein | Wärme pro Verdichterlauf, siehe [unten](#wärme-pro-verdichterlauf) |
+| Verdichter läuft | nein | nur nötig, wenn Heizen/Warmwasser aktiv nicht dem Verdichter entspricht, siehe [unten](#wärme-pro-verdichterlauf) |
 
 \* Durchfluss, Vorlauf- und Rücklauftemperatur müssen **gemeinsam** konfiguriert
 werden. Ohne sie verhält sich die Integration genau wie 0.1.14.
@@ -186,8 +186,12 @@ Details: [docs/defrost.de.md](docs/defrost.de.md).
 
 ## Wärme pro Verdichterlauf
 
-Ab 0.4.0. Mit dem optionalen Eingang **Verdichter läuft** (z. B. ein
-`binary_sensor` der Wärmepumpe) wird die Wärme jedes einzelnen Laufs erfasst:
+Ab 0.4.0. Die Wärme jedes einzelnen Verdichterlaufs wird erfasst. Ein Lauf ist
+die Zeit, in der **Heizen aktiv oder Warmwasser aktiv** ist; dafür reichen die
+vorhandenen Eingänge. Nur wenn diese Flags nicht dem Verdichter entsprechen, kann
+im optionalen Eingang **Verdichter läuft** ein eigenes Signal gewählt werden; es
+hat dann Vorrang. Ein kurzer Wechsel Heizen → Warmwasser (beide Flags kurz aus)
+beendet den Lauf nicht: ein Stopp zählt erst, wenn er 15 s anhält.
 
 - Beim Wechsel auf „läuft“ werden Startzeit und Zählerstand des
   Wärmemengenzählers gemerkt, beim Wechsel auf „läuft nicht“ wird die Differenz
@@ -207,7 +211,7 @@ Ab 0.4.0. Mit dem optionalen Eingang **Verdichter läuft** (z. B. ein
 
 Sensor `…_heat_last_run` („Wärme letzter Lauf“, kWh) mit den Attributen `start`,
 `end`, `duration_min`, `calc_heat_kwh`, `defrost_count`, `defrost_min`,
-`compressor_running`, `current_run_start`, `discarded_runs` und `runs`: die
+`compressor_running`, `run_source`, `current_run_start`, `discarded_runs` und `runs`: die
 letzten Läufe (neuester zuerst), je mit `start`, `end`, `duration_min`,
 `heat_kwh`, `calc_heat_kwh` und, falls vorhanden, `defrost_count`/`defrost_min`.
 Mindestlaufzeit und Anzahl gespeicherter Läufe (Standard 20) stehen in den
@@ -301,7 +305,7 @@ der Config-Entry-ID):
 | `…_meter_deviation` | Wärmemengenzähler gegen Berechnung in %, über die Fenster, in denen beide für denselben Zeitraum gebucht wurden (ab 10 kWh) |
 | `…_meter_deviation_daily` | Zähler-Wärme von heute gegen berechnete Wärme von heute in % (ab 10 kWh) |
 | `…_defrost_energy`, `…_defrost_count` | berechneter Abtauverlust und erkannte Vorgänge |
-| `…_heat_last_run` | Wärme des letzten Verdichterlaufs, Liste der letzten Läufe im Attribut `runs` (ab 0.4.0, nur mit „Verdichter läuft“) |
+| `…_heat_last_run` | Wärme des letzten Verdichterlaufs, Liste der letzten Läufe im Attribut `runs` (ab 0.4.0, mit Heizen/Warmwasser aktiv oder „Verdichter läuft“) |
 | `…_cop_reference` | Hersteller-COP bei der aktuellen Außentemperatur (gilt für 35 °C Vorlauf) |
 | `…_spike_count` | verworfene Ausreißer des Wärmemengenzählers; die Attribute zeigen auch verworfene Stromzählerwerte und bestätigte Zählertausche |
 | `…_plausibility`, `…_input_diagnostics` | Diagnose (siehe oben) |

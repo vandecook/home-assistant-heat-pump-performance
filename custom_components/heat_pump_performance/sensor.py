@@ -606,6 +606,7 @@ class HeatPumpLastRunHeatSensor(HeatPumpBaseSensor):
             "defrost_count": last.get("defrost_count"),
             "defrost_min": last.get("defrost_min"),
             "compressor_running": self.runtime.compressor_on,
+            "run_source": self.runtime.run_source,
             "current_run_start": None if active is None else active.get("start"),
             "min_duration_min": round(tracker.min_duration_s / 60.0, 1),
             "discarded_runs": tracker.discarded,

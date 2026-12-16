@@ -50,7 +50,7 @@ All input entities and units can be changed later in the options flow.
 | Supply (flow) temperature | no* | calculated heat |
 | Return temperature | no* | calculated heat |
 | Outdoor temperature | no | only for the manufacturer reference COP |
-| Compressor running | no | heat per compressor run, see [below](#heat-per-compressor-run) |
+| Compressor running | no | only needed if heating/hot water active does not follow the compressor, see [below](#heat-per-compressor-run) |
 
 \* Flow rate, supply and return temperature must be configured **together**.
 Without them the integration behaves exactly like 0.1.14.
@@ -179,8 +179,12 @@ Details: [docs/defrost.md](docs/defrost.md).
 
 ## Heat per compressor run
 
-Since 0.4.0. With the optional input **Compressor running** (e.g. a
-`binary_sensor` of the heat pump) the heat of every single run is recorded:
+Since 0.4.0. The heat of every single compressor run is recorded. A run is the
+time in which **heating active or hot water active** is on; the existing inputs
+are enough. Only if these flags do not follow the compressor, choose a dedicated
+signal in the optional input **Compressor running**; it then takes precedence. A
+short switch heating → hot water (both flags off for a moment) does not end the
+run: a stop only counts once it lasts 15 s.
 
 - When the flag turns on, the start time and the heat meter reading are stored;
   when it turns off, the difference is formed. The accepted (plausibility-checked)
@@ -199,7 +203,7 @@ Since 0.4.0. With the optional input **Compressor running** (e.g. a
 
 Sensor `…_heat_last_run` ("Wärme letzter Lauf", kWh) with the attributes `start`,
 `end`, `duration_min`, `calc_heat_kwh`, `defrost_count`, `defrost_min`,
-`compressor_running`, `current_run_start`, `discarded_runs` and `runs`: the recent
+`compressor_running`, `run_source`, `current_run_start`, `discarded_runs` and `runs`: the recent
 runs (newest first), each with `start`, `end`, `duration_min`, `heat_kwh`,
 `calc_heat_kwh` and, where available, `defrost_count`/`defrost_min`. Minimum run
 duration and number of runs kept (default 20) are in the last options step.
@@ -288,7 +292,7 @@ existing entity ID after a rename; the `unique_id` is based on the config entry)
 | `…_meter_deviation` | heat meter vs. calculation in %, over the windows in which both were booked for the same time span (needs ≥ 10 kWh) |
 | `…_meter_deviation_daily` | today's heat meter energy vs. today's calculated heat in % (needs ≥ 10 kWh) |
 | `…_defrost_energy`, `…_defrost_count` | calculated defrost loss and detected cycles |
-| `…_heat_last_run` | heat of the last compressor run, recent runs in the attribute `runs` (since 0.4.0, only with "Compressor running") |
+| `…_heat_last_run` | heat of the last compressor run, recent runs in the attribute `runs` (since 0.4.0, with heating/hot water active or "Compressor running") |
 | `…_cop_reference` | manufacturer COP at the current outdoor temperature (valid for 35 °C flow) |
 | `…_spike_count` | rejected heat meter spikes; attributes also show rejected electrical readings and confirmed counter replacements |
 | `…_plausibility`, `…_input_diagnostics` | diagnostics (see above) |
