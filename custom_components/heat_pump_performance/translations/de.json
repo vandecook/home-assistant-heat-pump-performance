@@ -19,7 +19,8 @@
           "flow_rate": "Durchfluss Heizkreis",
           "supply_temp": "Vorlauftemperatur",
           "return_temp": "Rücklauftemperatur",
-          "outdoor_temp": "Außentemperatur (optional, für Referenz-Arbeitszahl)"
+          "outdoor_temp": "Außentemperatur (optional, für Referenz-Arbeitszahl)",
+          "compressor_active": "Verdichter läuft (optional; sonst Heizen oder Warmwasser aktiv)"
         }
       },
       "units": {
@@ -56,7 +57,9 @@
           "defrost_delta_t": "Abtauen: Vorlauf unter Rücklauf um mehr als (K)",
           "defrost_min_duration_s": "Abtauen: Mindestdauer (s)",
           "ref_cop_cold": "Hersteller-COP bei -7 °C Außen / 35 °C Vorlauf",
-          "ref_cop_warm": "Hersteller-COP bei 2 °C Außen / 35 °C Vorlauf"
+          "ref_cop_warm": "Hersteller-COP bei 2 °C Außen / 35 °C Vorlauf",
+          "run_min_duration_s": "Wärme pro Lauf: Mindestlaufzeit (s)",
+          "run_history_size": "Wärme pro Lauf: Anzahl gespeicherter Läufe"
         }
       }
     },
@@ -89,7 +92,8 @@
           "aux_power": "Elektrische Leistung Steuerung und Wohnraumlüftung",
           "heating_active": "Heizbetrieb aktiv",
           "dhw_active": "Warmwasseraufbereitung aktiv",
-          "defrost_active": "Abtauen aktiv (optional: Gegenprüfung oder Quelle für die Abtauanzahl)"
+          "defrost_active": "Abtauen aktiv (optional: Gegenprüfung oder Quelle für die Abtauanzahl)",
+          "compressor_active": "Verdichter läuft (optional; sonst Heizen oder Warmwasser aktiv)"
         },
         "description": "Quell-Entitäten ändern. Für numerische Eingänge können Sensor-, input_number- und number-Entitäten verwendet werden. Beim Wechsel einer Energiequelle wird dieser Eingang neu referenziert; bereits aufsummierte Periodenwerte bleiben erhalten."
       },
@@ -122,7 +126,9 @@
           "thermal_resolution_kwh": "Zählerauflösung / Toleranz (kWh)",
           "heating_season_enabled": "Heizperioden-Arbeitszahl aktivieren",
           "heating_season_start": "Beginn Heizperiode (MM-TT)",
-          "heating_season_end": "Ende Heizperiode (MM-TT)"
+          "heating_season_end": "Ende Heizperiode (MM-TT)",
+          "run_min_duration_s": "Wärme pro Lauf: Mindestlaufzeit (s)",
+          "run_history_size": "Wärme pro Lauf: Anzahl gespeicherter Läufe"
         },
         "title": "Zeiträume, Grenzwerte und Berechnung",
         "description": "Der Startpunkt des ersten Jahres kann nach der Einrichtung nicht mehr geändert werden. Die Grenzwerte gelten für die Plausibilitätsprüfungen."

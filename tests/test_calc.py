@@ -326,3 +326,50 @@ def test_counter_guard_roundtrip():
     copy = calc.CounterGuard.from_dict(guard.to_dict())
     assert copy.pending == guard.pending
     assert calc.CounterGuard.from_dict(None).pending is None
+
+
+# --- Heat per compressor run -------------------------------------------------
+def _readings(meter, calc=None, count=None, secs=None):
+    return {"meter": meter, "calc": calc, "defrost_count": count, "defrost_s": secs}
+
+
+def test_run_tracker_books_difference_and_keeps_newest_first():
+    t = calc.RunTracker(min_duration_s=120, max_runs=2)
+    for i, (start, end) in enumerate(((0, 600), (1000, 1900), (2000, 2300))):
+        t.start(start, f"s{i}", _readings(100 + i * 10, 50.0, 3, 100.0))
+        run = t.stop(end, f"e{i}", _readings(102 + i * 10, 52.6, 4, 220.0))
+        assert run["heat_kwh"] == 2.0
+        assert run["calc_heat_kwh"] == pytest.approx(2.6)
+        assert run["defrost_count"] == 1
+        assert run["defrost_min"] == 2.0
+    assert [r["start"] for r in t.runs] == ["s2", "s1"]
+    assert t.last["duration_min"] == 5.0
+
+
+def test_run_tracker_discards_short_runs():
+    t = calc.RunTracker(min_duration_s=120, max_runs=5)
+    t.start(0, "s", _readings(100))
+    assert t.stop(119, "e", _readings(101)) is None
+    assert t.runs == [] and t.discarded == 1 and t.active is None
+
+
+def test_run_tracker_missing_readings_and_counter_reset():
+    t = calc.RunTracker(min_duration_s=0)
+    t.start(0, "s", _readings(None))
+    run = t.stop(600, "e", _readings(5))
+    assert run["heat_kwh"] is None and run["calc_heat_kwh"] is None
+    assert "defrost_count" not in run
+    t.start(700, "s", _readings(500))
+    assert t.stop(1300, "e", _readings(3))["heat_kwh"] is None
+
+
+def test_run_tracker_roundtrip():
+    t = calc.RunTracker(min_duration_s=0, max_runs=3)
+    t.start(0, "s", _readings(1))
+    t.stop(300, "e", _readings(2))
+    t.start(400, "s2", _readings(2))
+    t2 = calc.RunTracker(min_duration_s=0, max_runs=3)
+    t2.restore(t.to_dict())
+    assert t2.runs == t.runs and t2.active == t.active
+    t2.restore(None)
+    assert t2.runs == [] and t2.active is None

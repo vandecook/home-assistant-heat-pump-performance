@@ -654,3 +654,94 @@ class CounterGuard:
             guard.pending = dict(pending) if isinstance(pending, dict) else None
             guard.replaced = dict(replaced) if isinstance(replaced, dict) else None
         return guard
+
+
+# --- Heat per compressor run ------------------------------------------------
+# Readings taken at the start and end of a run. ``meter`` is the accepted heat
+# meter reading (kWh), ``calc`` the cumulative self-calculated net heat (heat
+# minus defrost loss, kWh), ``defrost_count``/``defrost_s`` the cumulative
+# defrost counters. Any of them may be None when not available.
+RUN_READINGS = ("meter", "calc", "defrost_count", "defrost_s")
+
+
+class RunTracker:
+    """Heat delivered per compressor run, from counter differences.
+
+    ``start`` stores the time and the counter readings when the compressor
+    starts; ``stop`` forms the differences. Runs shorter than
+    ``min_duration_s`` are discarded. The newest ``max_runs`` runs are kept,
+    newest first. Defrosts during a run stay included in the heat (the meter
+    counts net heat anyway); their number and duration are listed per run.
+    """
+
+    def __init__(self, min_duration_s: float = 120.0, max_runs: int = 20) -> None:
+        self.min_duration_s = max(0.0, float(min_duration_s))
+        self.max_runs = max(1, int(max_runs))
+        self.active: dict[str, Any] | None = None
+        self.runs: list[dict[str, Any]] = []
+        self.discarded = 0
+
+    @property
+    def last(self) -> dict[str, Any] | None:
+        return self.runs[0] if self.runs else None
+
+    def start(self, ts: float, iso: str, readings: dict[str, float | None]) -> None:
+        self.active = {
+            "start_ts": ts,
+            "start": iso,
+            **{key: readings.get(key) for key in RUN_READINGS},
+        }
+
+    def cancel(self) -> None:
+        """Drop the running run (e.g. the stop was missed during a restart)."""
+        if self.active is not None:
+            self.active = None
+            self.discarded += 1
+
+    def stop(self, ts: float, iso: str, readings: dict[str, float | None]) -> dict[str, Any] | None:
+        """End the active run; return the stored run, or None if discarded."""
+        active, self.active = self.active, None
+        if active is None:
+            return None
+        duration_s = ts - float(active["start_ts"])
+        if duration_s < self.min_duration_s:
+            self.discarded += 1
+            return None
+
+        def diff(key: str) -> float | None:
+            begin, end = active.get(key), readings.get(key)
+            if begin is None or end is None:
+                return None
+            return float(end) - float(begin)
+
+        heat = diff("meter")
+        if heat is not None and heat < 0:
+            # Counter replaced or reset during the run: the difference is meaningless.
+            heat = None
+        calc = diff("calc")
+        defrost_count = diff("defrost_count")
+        defrost_s = diff("defrost_s")
+        run: dict[str, Any] = {
+            "start": active["start"],
+            "end": iso,
+            "duration_min": round(duration_s / 60.0, 1),
+            "heat_kwh": None if heat is None else round(heat, 3),
+            "calc_heat_kwh": None if calc is None else round(calc, 3),
+        }
+        if defrost_count is not None:
+            run["defrost_count"] = max(0, int(round(defrost_count)))
+        if defrost_s is not None:
+            run["defrost_min"] = round(max(0.0, defrost_s) / 60.0, 1)
+        self.runs.insert(0, run)
+        del self.runs[self.max_runs:]
+        return run
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"active": self.active, "runs": self.runs, "discarded": self.discarded}
+
+    def restore(self, raw: dict[str, Any] | None) -> None:
+        raw = raw or {}
+        active = raw.get("active")
+        self.active = dict(active) if isinstance(active, dict) and "start_ts" in active else None
+        self.runs = [dict(run) for run in (raw.get("runs") or []) if isinstance(run, dict)][: self.max_runs]
+        self.discarded = int(raw.get("discarded", 0) or 0)

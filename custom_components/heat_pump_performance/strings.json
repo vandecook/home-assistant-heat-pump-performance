@@ -19,7 +19,8 @@
           "flow_rate": "Flow rate - heating circuit",
           "supply_temp": "Supply (flow) temperature",
           "return_temp": "Return temperature",
-          "outdoor_temp": "Outdoor temperature (optional, for the reference COP)"
+          "outdoor_temp": "Outdoor temperature (optional, for the reference COP)",
+          "compressor_active": "Compressor running (optional; default: heating or hot water active)"
         }
       },
       "units": {
@@ -56,7 +57,9 @@
           "defrost_delta_t": "Defrost: supply below return by more than (K)",
           "defrost_min_duration_s": "Defrost: must last at least (s)",
           "ref_cop_cold": "Manufacturer COP at -7 °C outdoor / 35 °C flow",
-          "ref_cop_warm": "Manufacturer COP at 2 °C outdoor / 35 °C flow"
+          "ref_cop_warm": "Manufacturer COP at 2 °C outdoor / 35 °C flow",
+          "run_min_duration_s": "Heat per run: minimum run duration (s)",
+          "run_history_size": "Heat per run: number of runs kept"
         }
       }
     },
@@ -87,7 +90,8 @@
           "flow_rate": "Flow rate - heating circuit",
           "supply_temp": "Supply (flow) temperature",
           "return_temp": "Return temperature",
-          "outdoor_temp": "Outdoor temperature (optional, for the reference COP)"
+          "outdoor_temp": "Outdoor temperature (optional, for the reference COP)",
+          "compressor_active": "Compressor running (optional; default: heating or hot water active)"
         }
       },
       "units": {
@@ -122,7 +126,9 @@
           "defrost_delta_t": "Defrost: supply below return by more than (K)",
           "defrost_min_duration_s": "Defrost: must last at least (s)",
           "ref_cop_cold": "Manufacturer COP at -7 °C outdoor / 35 °C flow",
-          "ref_cop_warm": "Manufacturer COP at 2 °C outdoor / 35 °C flow"
+          "ref_cop_warm": "Manufacturer COP at 2 °C outdoor / 35 °C flow",
+          "run_min_duration_s": "Heat per run: minimum run duration (s)",
+          "run_history_size": "Heat per run: number of runs kept"
         }
       }
     },

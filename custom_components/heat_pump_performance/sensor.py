@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import MATCH_ALL
+from homeassistant.const import MATCH_ALL, UnitOfEnergy
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -117,6 +117,8 @@ async def async_setup_entry(
         )
         if entry.data.get(CONF_OUTDOOR_TEMP) and entry.data.get(CONF_REF_COP_COLD) and entry.data.get(CONF_REF_COP_WARM):
             entities.append(HeatPumpReferenceCopSensor(entry, runtime))
+    if runtime.run_tracking_enabled:
+        entities.append(HeatPumpLastRunHeatSensor(entry, runtime))
     async_add_entities(entities)
 
 
@@ -570,3 +572,43 @@ class HeatPumpReferenceCopSensor(HeatPumpBaseSensor):
     @property
     def extra_state_attributes(self):
         return {"outdoor_temperature": self.runtime.state.calc_latest.get("outdoor")}
+
+
+class HeatPumpLastRunHeatSensor(HeatPumpBaseSensor):
+    """Heat meter difference of the last compressor run, with the recent runs."""
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = 1
+    _attr_icon = "mdi:heat-wave"
+    # The run list is persisted by the integration; keep it out of the database.
+    _unrecorded_attributes = frozenset({"runs"})
+
+    def __init__(self, entry, runtime):
+        super().__init__(entry, runtime, "heat_last_run")
+        self._attr_name = "Wärme letzter Lauf"
+
+    @property
+    def native_value(self):
+        last = self.runtime.runs.last
+        return None if last is None else last.get("heat_kwh")
+
+    @property
+    def extra_state_attributes(self):
+        tracker = self.runtime.runs
+        last = tracker.last or {}
+        active = tracker.active
+        return {
+            "start": last.get("start"),
+            "end": last.get("end"),
+            "duration_min": last.get("duration_min"),
+            "calc_heat_kwh": last.get("calc_heat_kwh"),
+            "defrost_count": last.get("defrost_count"),
+            "defrost_min": last.get("defrost_min"),
+            "compressor_running": self.runtime.compressor_on,
+            "run_source": self.runtime.run_source,
+            "current_run_start": None if active is None else active.get("start"),
+            "min_duration_min": round(tracker.min_duration_s / 60.0, 1),
+            "discarded_runs": tracker.discarded,
+            "runs": list(tracker.runs),
+        }

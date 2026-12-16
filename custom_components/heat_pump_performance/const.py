@@ -92,3 +92,10 @@ MODE_CALCULATED = "calculated"
 THERMAL_MODES = [MODE_METER, MODE_METER_MINUS_DEFROST, MODE_CALCULATED]
 
 FLOW_UNITS = ["m³/h", "l/min", "l/h"]
+
+# Heat per compressor run (v0.4.0).
+CONF_COMPRESSOR_ACTIVE = "compressor_active"
+CONF_RUN_MIN_DURATION = "run_min_duration_s"
+CONF_RUN_HISTORY_SIZE = "run_history_size"
+DEFAULT_RUN_MIN_DURATION_S = 120
+DEFAULT_RUN_HISTORY_SIZE = 20

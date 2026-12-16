@@ -2,7 +2,7 @@
 
 [English](README.md) | **Deutsch**
 
-**Aktuelle Version: 0.3.1**
+**Aktuelle Version: 0.4.0**
 
 Repository: https://github.com/vandecook/home-assistant-heat-pump-performance
 
@@ -22,6 +22,7 @@ Es sind keine Template-Sensoren, Helfer oder Utility-Meter nötig.
 - [Wärmeenergie: Wärmemengenzähler oder Berechnung](#wärmeenergie-wärmemengenzähler-oder-berechnung)
 - [Arbeitszahlen](#arbeitszahlen)
 - [Abtauen](#abtauen)
+- [Wärme pro Verdichterlauf](#wärme-pro-verdichterlauf)
 - [Plausibilitätsprüfungen und Diagnose](#plausibilitätsprüfungen-und-diagnose)
 - [Entitäten](#entitäten)
 - [Einrichtung, Zeiträume und Speicherung](#einrichtung-zeiträume-und-speicherung)
@@ -50,6 +51,7 @@ und Einheiten lassen sich später in den Optionen ändern.
 | Vorlauftemperatur | nein* | berechnete Wärme |
 | Rücklauftemperatur | nein* | berechnete Wärme |
 | Außentemperatur | nein | nur für den Referenz-COP des Herstellers |
+| Verdichter läuft | nein | nur nötig, wenn Heizen/Warmwasser aktiv nicht dem Verdichter entspricht, siehe [unten](#wärme-pro-verdichterlauf) |
 
 \* Durchfluss, Vorlauf- und Rücklauftemperatur müssen **gemeinsam** konfiguriert
 werden. Ohne sie verhält sich die Integration genau wie 0.1.14.
@@ -182,6 +184,40 @@ Gegenprüfung, und der Abtauverlust wird nur gebucht, solange das Signal an ist
 
 Details: [docs/defrost.de.md](docs/defrost.de.md).
 
+## Wärme pro Verdichterlauf
+
+Ab 0.4.0. Die Wärme jedes einzelnen Verdichterlaufs wird erfasst. Ein Lauf ist
+die Zeit, in der **Heizen aktiv oder Warmwasser aktiv** ist; dafür reichen die
+vorhandenen Eingänge. Nur wenn diese Flags nicht dem Verdichter entsprechen, kann
+im optionalen Eingang **Verdichter läuft** ein eigenes Signal gewählt werden; es
+hat dann Vorrang. Ein kurzer Wechsel Heizen → Warmwasser (beide Flags kurz aus)
+beendet den Lauf nicht: ein Stopp zählt erst, wenn er 15 s anhält.
+
+- Beim Wechsel auf „läuft“ werden Startzeit und Zählerstand des
+  Wärmemengenzählers gemerkt, beim Wechsel auf „läuft nicht“ wird die Differenz
+  gebildet. Es zählt der akzeptierte (plausibilitätsgeprüfte) Zählerstand.
+- Läufe unter der **Mindestlaufzeit** (Standard 120 s) werden verworfen und nur
+  gezählt (`discarded_runs`).
+- Abtauvorgänge während eines Laufs bleiben in der Wärme enthalten
+  (Netto-Zählerdifferenz). Ist ein Abtau-Signal oder die Berechnung vorhanden,
+  stehen Anzahl und Dauer der Abtauungen pro Lauf in der Liste.
+- Mit Durchfluss/Vorlauf/Rücklauf steht pro Lauf zusätzlich die **berechnete**
+  Netto-Wärme (`calc_heat_kwh`, Wärme minus Abtauverlust). Sie löst viel feiner auf
+  als ein Zähler mit 1-kWh-Schritten, der bei kurzen Läufen nur ganze kWh zeigt.
+- `unavailable`/`unknown` beenden keinen Lauf. Die Liste und ein gerade laufender
+  Lauf werden im Speicher der Integration abgelegt und überstehen einen Neustart.
+  Ist der Verdichter nach dem Neustart aus, wird der offene Lauf verworfen, weil
+  sein Ende unbekannt ist.
+
+Sensor `…_heat_last_run` („Wärme letzter Lauf“, kWh) mit den Attributen `start`,
+`end`, `duration_min`, `calc_heat_kwh`, `defrost_count`, `defrost_min`,
+`compressor_running`, `run_source`, `current_run_start`, `discarded_runs` und `runs`: die
+letzten Läufe (neuester zuerst), je mit `start`, `end`, `duration_min`,
+`heat_kwh`, `calc_heat_kwh` und, falls vorhanden, `defrost_count`/`defrost_min`.
+Mindestlaufzeit und Anzahl gespeicherter Läufe (Standard 20) stehen in den
+Optionen im letzten Schritt. `runs` wird nicht in die Recorder-Datenbank
+geschrieben.
+
 ## Plausibilitätsprüfungen und Diagnose
 
 Jede Prüfung wird je Grund gezählt und in der Diagnose angezeigt.
@@ -269,6 +305,7 @@ der Config-Entry-ID):
 | `…_meter_deviation` | Wärmemengenzähler gegen Berechnung in %, über die Fenster, in denen beide für denselben Zeitraum gebucht wurden (ab 10 kWh) |
 | `…_meter_deviation_daily` | Zähler-Wärme von heute gegen berechnete Wärme von heute in % (ab 10 kWh) |
 | `…_defrost_energy`, `…_defrost_count` | berechneter Abtauverlust und erkannte Vorgänge |
+| `…_heat_last_run` | Wärme des letzten Verdichterlaufs, Liste der letzten Läufe im Attribut `runs` (ab 0.4.0, mit Heizen/Warmwasser aktiv oder „Verdichter läuft“) |
 | `…_cop_reference` | Hersteller-COP bei der aktuellen Außentemperatur (gilt für 35 °C Vorlauf) |
 | `…_spike_count` | verworfene Ausreißer des Wärmemengenzählers; die Attribute zeigen auch verworfene Stromzählerwerte und bestätigte Zählertausche |
 | `…_plausibility`, `…_input_diagnostics` | Diagnose (siehe oben) |

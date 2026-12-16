@@ -588,3 +588,115 @@ def test_legacy_calc_start_without_registry_falls_back_to_bucket_start(rt_module
     assert yearly.calc_start == yearly.start
     assert yearly.calc_start_estimated is True
     assert yearly.thermal_since_calc_start is None
+
+
+def _fire(rt, states, clock, entity_id, value):
+    states.set(entity_id, value)
+    event = types.SimpleNamespace(data={"entity_id": entity_id, "new_state": states.get(entity_id)})
+    asyncio.run(rt._async_state_changed(event))
+
+
+def test_heat_per_run(rt_module):
+    _, const, _ = rt_module
+    rt, states, clock = make_runtime(
+        rt_module, "meter", {const.CONF_COMPRESSOR_ACTIVE: "binary_sensor.compressor"}
+    )
+    comp = "binary_sensor.compressor"
+    _fire(rt, states, clock, comp, "off")
+    _fire(rt, states, clock, comp, "on")
+    assert rt.runs.active is not None and rt.runs.active["meter"] == 100.0
+    clock.advance(600)
+    _fire(rt, states, clock, "sensor.thermal", 101)
+    clock.advance(600)
+    _fire(rt, states, clock, "sensor.thermal", 102)
+    _fire(rt, states, clock, comp, "unavailable")  # dropout: run continues
+    assert rt.runs.active is not None
+    _fire(rt, states, clock, comp, "off")
+    flush(rt, clock)
+    assert rt.runs.last["heat_kwh"] == 2.0
+    assert rt.runs.last["duration_min"] == 20.0
+    # Too short: discarded.
+    _fire(rt, states, clock, comp, "on")
+    clock.advance(60)
+    _fire(rt, states, clock, comp, "off")
+    flush(rt, clock)
+    assert len(rt.runs.runs) == 1 and rt.runs.discarded == 1
+    # The list survives a restart.
+    saved = rt.snapshot()
+    rt2, _, _ = make_runtime(rt_module, "meter", {const.CONF_COMPRESSOR_ACTIVE: comp})
+    rt2._restore(saved)
+    assert rt2.runs.runs == rt.runs.runs
+
+
+def test_run_open_at_restart_continues_or_is_dropped(rt_module):
+    _, const, _ = rt_module
+    comp = "binary_sensor.compressor"
+    rt, states, clock = make_runtime(rt_module, "calculated", {const.CONF_COMPRESSOR_ACTIVE: comp})
+    _fire(rt, states, clock, comp, "off")
+    _fire(rt, states, clock, comp, "on")
+    feed(rt, states, clock, 600, 10, flow=0.7, supply=30, ret=25)
+    saved = rt.snapshot()
+    assert saved["runs"]["active"]["calc"] is not None
+
+    # Restart while still running: the run continues.
+    rt2, states2, clock2 = make_runtime(rt_module, "calculated", {const.CONF_COMPRESSOR_ACTIVE: comp})
+    rt2.runs.restore(saved["runs"])
+    states2.set(comp, "on")
+    rt2._seed_compressor()
+    assert rt2.runs.active is not None
+    clock2.advance(600)
+    _fire(rt2, states2, clock2, comp, "off")
+    flush(rt2, clock2)
+    assert rt2.runs.last is not None
+
+    # Restart after the compressor stopped: the end time is unknown, drop it.
+    rt3, states3, _ = make_runtime(rt_module, "calculated", {const.CONF_COMPRESSOR_ACTIVE: comp})
+    rt3.runs.restore(saved["runs"])
+    states3.set(comp, "off")
+    rt3._seed_compressor()
+    assert rt3.runs.active is None and rt3.runs.discarded == 1
+
+
+def test_compressor_flag_shared_with_heating_flag(rt_module):
+    _, const, _ = rt_module
+    flag = "binary_sensor.heating"
+    rt, states, clock = make_runtime(
+        rt_module, "meter", {const.CONF_COMPRESSOR_ACTIVE: flag, const.CONF_HEATING_ACTIVE: flag}
+    )
+    _fire(rt, states, clock, flag, "off")
+    _fire(rt, states, clock, flag, "on")
+    clock.advance(300)
+    _fire(rt, states, clock, flag, "off")
+    flush(rt, clock)
+    assert rt.runs.last["duration_min"] == 5.0
+    assert rt.run_source == "compressor"
+
+
+def test_runs_from_heating_and_dhw_flags_without_compressor_input(rt_module):
+    _, const, _ = rt_module
+    heat, dhw = "binary_sensor.heating", "binary_sensor.dhw"
+    rt, states, clock = make_runtime(
+        rt_module, "meter", {const.CONF_HEATING_ACTIVE: heat, const.CONF_DHW_ACTIVE: dhw}
+    )
+    assert rt.run_tracking_enabled and rt.run_source == "heating_or_dhw"
+    _fire(rt, states, clock, dhw, "off")
+    _fire(rt, states, clock, heat, "off")
+    _fire(rt, states, clock, heat, "on")
+    assert rt.runs.active is not None
+    clock.advance(600)
+    # Heating -> hot water within one compressor run: both flags off for a moment.
+    _fire(rt, states, clock, heat, "off")
+    _fire(rt, states, clock, dhw, "on")
+    flush(rt, clock)
+    assert rt.runs.active is not None and rt.runs.runs == []
+    clock.advance(600)
+    _fire(rt, states, clock, "sensor.thermal", 103)
+    _fire(rt, states, clock, dhw, "off")
+    flush(rt, clock)
+    assert rt.runs.last["heat_kwh"] == 3.0
+    assert rt.runs.last["duration_min"] == 20.0
+
+
+def test_no_run_tracking_without_flags(rt_module):
+    rt, _, _ = make_runtime(rt_module, "meter")
+    assert not rt.run_tracking_enabled
