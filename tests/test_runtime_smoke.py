@@ -718,3 +718,58 @@ def test_runs_from_heating_and_dhw_flags_without_compressor_input(rt_module):
 def test_no_run_tracking_without_flags(rt_module):
     rt, _, _ = make_runtime(rt_module, "meter")
     assert not rt.run_tracking_enabled
+
+
+def _fire_at(rt, states, clock, entity_id, value, changed_at):
+    """Like _fire, but the state changed at ``changed_at`` and arrives now."""
+    states.set(entity_id, value)
+    states.get(entity_id).last_changed = changed_at
+    event = types.SimpleNamespace(data={"entity_id": entity_id, "new_state": states.get(entity_id)})
+    asyncio.run(rt._async_state_changed(event))
+
+
+def test_late_status_books_run_at_event_time(rt_module):
+    """Late status changes book at their event time, not at arrival.
+
+    Counter steps stay under the 12 kW limit (1 kWh per 10 minutes at most).
+    """
+    _, const, _ = rt_module
+    comp = "binary_sensor.compressor"
+    rt, states, clock = make_runtime(rt_module, "meter", {const.CONF_COMPRESSOR_ACTIVE: comp})
+    _fire(rt, states, clock, comp, "off")
+    _fire(rt, states, clock, "sensor.thermal", 100)  # 12:00
+    clock.advance(600)
+    _fire(rt, states, clock, "sensor.thermal", 101)  # 12:10
+
+    # Run 1: started 12:08, the status arrives 12:10:40. Counter at 12:08 is 100.8.
+    clock.advance(40)
+    _fire_at(rt, states, clock, comp, "on", clock.now().replace(minute=8, second=0))
+    assert rt.runs.active["start_ts"] == clock.now().replace(minute=8, second=0).timestamp()
+    assert rt.runs.active["meter"] == pytest.approx(100.8)
+    # Meter at 12:20 (102.5). Stop at 12:18, status arrives 12:20:30: the counter
+    # at 12:18 is known from the 12:10 and 12:20 readings (102.2).
+    clock.advance(560)
+    _fire(rt, states, clock, "sensor.thermal", 102.5)  # 12:20:00
+    clock.advance(30)
+    _fire_at(rt, states, clock, comp, "off", clock.now().replace(minute=18, second=0))
+    asyncio.run(clock.pending.pop(0)(clock.now()))  # confirmation timer
+    assert len(rt.runs.runs) == 1
+    assert rt.runs.last["duration_min"] == pytest.approx(10.0, abs=0.01)
+    assert rt.runs.last["heat_kwh"] == pytest.approx(102.2 - 100.8, abs=0.01)
+
+    # Run 2: stop at 12:40, status arrives 12:41; no meter report until 12:45,
+    # so the stop waits. The last report before 12:40 is 102.5 (12:20), the next
+    # is 103 (12:45): linear to 12:40 gives 102.9.
+    clock.advance(570)  # 12:30
+    _fire(rt, states, clock, comp, "on")
+    clock.advance(600)  # 12:40
+    clock.pending.clear()  # run 1 is booked: its leftover timers do nothing
+    clock.advance(60)   # 12:41, status arrives
+    _fire_at(rt, states, clock, comp, "off", clock.now().replace(minute=40, second=0))
+    asyncio.run(clock.pending.pop(0)(clock.now()))  # confirmation timer
+    assert len(rt.runs.runs) == 1 and rt._run_stop_pending is not None
+    clock.advance(240)  # 12:45
+    _fire(rt, states, clock, "sensor.thermal", 103)
+    assert len(rt.runs.runs) == 2 and rt._run_stop_pending is None
+    assert rt.runs.last["duration_min"] == pytest.approx(10.0, abs=0.01)
+    assert rt.runs.last["heat_kwh"] == pytest.approx(102.9 - 102.5, abs=0.01)

@@ -15,6 +15,10 @@
   (start, end, duration, meter heat, calculated net heat, defrost count and
   duration). The list is persisted and survives restarts; the number of runs kept
   is an option (default 20).
+- A run starts and stops at the time the status changed, not when it arrived.
+  The heat meter reading at that time is interpolated between the two surrounding
+  meter reports. A stop waits up to 5 minutes for the next meter report; without
+  one it is booked with the last known reading.
 
 **Diagnostics**
 

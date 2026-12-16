@@ -754,6 +754,12 @@ class CounterGuard:
 # minus defrost loss, kWh), ``defrost_count``/``defrost_s`` the cumulative
 # defrost counters. Any of them may be None when not available.
 RUN_READINGS = ("meter", "calc", "defrost_count", "defrost_s")
+# Counters that grow steadily: between two samples they are interpolated to the
+# event time. The defrost counters only change in steps and keep the last value.
+RUN_INTERPOLATED = ("meter", "calc")
+# Samples kept in memory to place late status changes in time. Not persisted.
+RUN_SAMPLE_WINDOW_S = 1200.0
+RUN_SAMPLE_MAX = 2000
 
 
 class RunTracker:
@@ -772,10 +778,69 @@ class RunTracker:
         self.active: dict[str, Any] | None = None
         self.runs: list[dict[str, Any]] = []
         self.discarded = 0
+        self._samples: list[tuple[float, dict[str, float | None], bool]] = []
 
     @property
     def last(self) -> dict[str, Any] | None:
         return self.runs[0] if self.runs else None
+
+    def record_sample(
+        self, ts: float, readings: dict[str, float | None], counter_update: bool = False
+    ) -> None:
+        """Remember the readings at ``ts``.
+
+        ``counter_update`` marks a report of the heat meter or of a calculation
+        input: only such a sample shows the counter after a point in time.
+        """
+        self._samples.append((ts, {key: readings.get(key) for key in RUN_READINGS}, counter_update))
+        cutoff = ts - RUN_SAMPLE_WINDOW_S
+        first_in = next(
+            (i for i, sample in enumerate(self._samples) if sample[0] >= cutoff), len(self._samples)
+        )
+        # Keep the last counter report before the window (the anchor for
+        # interpolating a status that is still inside it) and the last sample before it.
+        keep_from = max(first_in - 1, 0)
+        for i in range(first_in - 1, -1, -1):
+            if self._samples[i][2]:
+                keep_from = i
+                break
+        keep_from = max(keep_from, len(self._samples) - RUN_SAMPLE_MAX)
+        if keep_from > 0:
+            del self._samples[:keep_from]
+
+    def reading_at(self, ts: float) -> tuple[dict[str, float | None] | None, bool]:
+        """Counter readings at the time ``ts`` (a status change, not its arrival).
+
+        Returns ``(readings, bracketed)``. ``readings`` is None when no sample is
+        older than ``ts``. ``bracketed`` is True when a counter report (meter or
+        calculation input) arrived at or after ``ts`` as well; then meter and calc
+        are interpolated between the last counter report before ``ts`` and that
+        one. Without it they are the last known values.
+        """
+        before: tuple[float, dict[str, float | None], bool] | None = None
+        before_counter: tuple[float, dict[str, float | None], bool] | None = None
+        after: tuple[float, dict[str, float | None], bool] | None = None
+        for sample in self._samples:
+            if sample[0] <= ts:
+                before = sample
+                if sample[2]:
+                    before_counter = sample
+            elif sample[2]:
+                after = sample
+                break
+        if before is None:
+            return None, False
+        readings: dict[str, float | None] = dict(before[1])
+        if after is None or before_counter is None:
+            return readings, False
+        t0, values0, _ = before_counter
+        t1, values1, _ = after
+        frac = (ts - t0) / (t1 - t0) if t1 > t0 else 0.0
+        for key in RUN_INTERPOLATED:
+            a, b = values0.get(key), values1.get(key)
+            if a is not None and b is not None:
+                readings[key] = a + (b - a) * frac
+        return readings, True
 
     def start(self, ts: float, iso: str, readings: dict[str, float | None]) -> None:
         self.active = {

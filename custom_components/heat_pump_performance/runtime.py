@@ -121,6 +121,10 @@ CALC_DEBOUNCE_S = 1.0
 # Heating and hot-water flags can both be off for a moment when the operating
 # mode switches during a compressor run; a stop only counts after this long.
 RUN_STOP_CONFIRM_S = 15.0
+# A stop is booked at the time the status changed. The meter may report the
+# counter only after that, so the booking waits for a reading after the stop,
+# but at most this long.
+RUN_STOP_MAX_WAIT_S = 300.0
 # Self-calculated energy only lives in memory between meter steps; persist it
 # at most this often.
 SAVE_INTERVAL_S = 300.0
@@ -318,6 +322,10 @@ class HeatPumpPerformanceRuntime:
         # Last known compressor state (None until a valid state was seen).
         self._compressor_on: bool | None = None
         self._run_stop_unsub: Callable[[], None] | None = None
+        # Stop confirmed but waiting for a meter reading after its event time:
+        # (event timestamp, event iso time).
+        self._run_stop_pending: tuple[float, str] | None = None
+        self._run_stop_deadline_unsub: Callable[[], None] | None = None
 
     @property
     def defrost_from_heat_pump(self) -> bool:
@@ -411,6 +419,9 @@ class HeatPumpPerformanceRuntime:
         if self._run_stop_unsub:
             self._run_stop_unsub()
             self._run_stop_unsub = None
+        if self._run_stop_deadline_unsub:
+            self._run_stop_deadline_unsub()
+            self._run_stop_deadline_unsub = None
         for unsub in self._unsub_timers:
             unsub()
         self._unsub_timers = []
@@ -436,13 +447,21 @@ class HeatPumpPerformanceRuntime:
             listener()
 
     async def _async_state_changed(self, event: Event) -> None:
+        await self._handle_state_changed(event)
+        # Sample after the update, so the sample holds the new counter values.
+        entity_id = event.data["entity_id"]
+        if self.run_tracking_enabled and entity_id in self._run_sample_entities():
+            counter = entity_id == self.data[CONF_THERMAL_ENERGY] or entity_id in self._calc_roles
+            self._record_run_sample(dt_util.now(), counter_update=counter)
+
+    async def _handle_state_changed(self, event: Event) -> None:
         now = dt_util.now()
         self._roll_periods(now)
         entity_id = event.data["entity_id"]
         new_state: State | None = event.data.get("new_state")
 
         if self.run_tracking_enabled and entity_id in self._run_sources():
-            self._on_compressor_state(now)
+            self._on_compressor_state(now, new_state)
             if entity_id not in self._other_inputs():
                 self._notify()
                 return
@@ -619,32 +638,96 @@ class HeatPumpPerformanceRuntime:
             # The stop happened while Home Assistant was down: end time unknown.
             self.runs.cancel()
 
-    def _on_compressor_state(self, now: datetime) -> None:
+    def _run_sample_entities(self) -> set[str]:
+        """Entities whose updates change a run's counter readings."""
+        return {self.data[CONF_THERMAL_ENERGY], *self._run_sources(), *self._calc_roles,
+                *([self.data[CONF_DEFROST_ACTIVE]] if self.data.get(CONF_DEFROST_ACTIVE) else [])}
+
+    def _record_run_sample(self, now: datetime, counter_update: bool = False) -> None:
+        self.runs.record_sample(now.timestamp(), self._run_readings(), counter_update)
+        if self._run_stop_pending is not None:
+            self._finish_stop(force=False)
+
+    @staticmethod
+    def _event_time(now: datetime, new_state: State | None) -> float:
+        """When the status changed, not when it reached Home Assistant."""
+        changed = getattr(new_state, "last_changed", None)
+        if not isinstance(changed, datetime):
+            return now.timestamp()
+        return min(changed.timestamp(), now.timestamp())
+
+    def _start_run(self, event_ts: float, now: datetime) -> None:
+        readings, _ = self.runs.reading_at(event_ts)
+        if readings is None:
+            # No sample before the event (e.g. just started): use the current state.
+            event_ts, readings = now.timestamp(), self._run_readings()
+        self.runs.start(event_ts, datetime.fromtimestamp(event_ts, now.tzinfo).isoformat(), readings)
+        self._schedule_save()
+
+    def _finish_stop(self, *, force: bool) -> None:
+        """Book the pending stop at its event time once the counter is known there.
+
+        Without ``force`` it waits until a reading after the event exists, so the
+        counter can be interpolated to the event time; ``force`` books it with the
+        last known values when that reading does not come in time.
+        """
+        if self._run_stop_pending is None:
+            return
+        ts, iso = self._run_stop_pending
+        readings, bracketed = self.runs.reading_at(ts)
+        if not bracketed and not force:
+            return
+        if readings is None:
+            readings = self._run_readings()
+        self._run_stop_pending = None
+        if self._run_stop_deadline_unsub is not None:
+            self._run_stop_deadline_unsub()
+            self._run_stop_deadline_unsub = None
+        self.runs.stop(ts, iso, readings)
+        self._schedule_save()
+        self._notify()
+
+    def _on_compressor_state(self, now: datetime, new_state: State | None = None) -> None:
         on = self._running_now()
         if on is None:
             # Dropouts neither start nor end a run.
             return
+        event_ts = self._event_time(now, new_state)
         previous, self._compressor_on = self._compressor_on, on
         if on:
             if self._run_stop_unsub is not None:
                 # Off only for a moment (e.g. heating -> hot water): same run.
                 self._run_stop_unsub()
                 self._run_stop_unsub = None
-            elif previous is False and self.runs.active is None:
-                self.runs.start(now.timestamp(), now.isoformat(), self._run_readings())
-                self._schedule_save()
-        elif self.runs.active is not None and self._run_stop_unsub is None:
-            # Confirm the stop a moment later; book it with the stop time and
-            # the readings of this moment.
-            ts, iso, readings = now.timestamp(), now.isoformat(), self._run_readings()
-
+                return
+            if self._run_stop_pending is not None:
+                # The previous run ends before this one starts.
+                self._finish_stop(force=True)
+            if previous is False and self.runs.active is None:
+                self._start_run(event_ts, now)
+        elif (
+            self.runs.active is not None
+            and self._run_stop_unsub is None
+            and self._run_stop_pending is None
+        ):
+            # Confirm the stop a moment later; the booking uses the event time.
             async def _confirm(_now: datetime) -> None:
                 self._run_stop_unsub = None
                 if self._compressor_on is not False or self.runs.active is None:
                     return  # running again: the same run continues
-                self.runs.stop(ts, iso, readings)
-                self._schedule_save()
-                self._notify()
+                self._run_stop_pending = (
+                    event_ts,
+                    datetime.fromtimestamp(event_ts, now.tzinfo).isoformat(),
+                )
+
+                async def _deadline(_t: datetime) -> None:
+                    self._run_stop_deadline_unsub = None
+                    self._finish_stop(force=True)
+
+                self._run_stop_deadline_unsub = async_call_later(
+                    self.hass, RUN_STOP_MAX_WAIT_S, _deadline
+                )
+                self._finish_stop(force=False)
 
             self._run_stop_unsub = async_call_later(self.hass, RUN_STOP_CONFIRM_S, _confirm)
 
