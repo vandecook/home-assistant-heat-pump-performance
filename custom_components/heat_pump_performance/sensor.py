@@ -530,15 +530,16 @@ class HeatPumpDefrostCountSensor(HeatPumpBaseSensor):
 class HeatPumpPlausibilitySensor(HeatPumpBaseSensor):
     """Health of the self-calculation: inactive / ok / warning / error.
 
-    All plausibility results are in the attributes: rejected samples per reason,
-    rejected meter increments, meter-vs-calculation deviation, defrost share,
-    input problems (missing / stale) and data gaps.
+    The state is the health. The attributes are a short, rounded summary: warnings
+    (energy or reliability), info notes (defrost flag mismatch, 30-day window),
+    the energy effect in kWh and the missing-input count of the last 24 hours.
+    The full details are in the config entry diagnostics.
     """
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_icon = "mdi:shield-check"
-    # Large and changing on every sample: keep it out of the database. The
-    # full content is also available in the config entry diagnostics.
+    # Not stored in the recorder database. The attributes are kept small and
+    # rounded, so that InfluxDB only gets a new state when something changes.
     _unrecorded_attributes = frozenset({MATCH_ALL})
 
     def __init__(self, entry, runtime):
@@ -551,7 +552,7 @@ class HeatPumpPlausibilitySensor(HeatPumpBaseSensor):
 
     @property
     def extra_state_attributes(self):
-        return self.runtime.calc_diagnostics()
+        return self.runtime.calc_summary()
 
 
 class HeatPumpReferenceCopSensor(HeatPumpBaseSensor):

@@ -1142,8 +1142,10 @@ class HeatPumpPerformanceRuntime:
             meter_deviation=deviation,
             defrost_share=share,
             cop_gross_status=cop_state if cop_state != "insufficient_data" else None,
-            extra_warnings=self._defrost_flag.warnings() if self.data.get(CONF_DEFROST_ACTIVE) else None,
         )
+        has_flag = bool(self.data.get(CONF_DEFROST_ACTIVE))
+        info = self._defrost_flag.info_notes(now_ts) if has_flag else []
+        flag_window = self._defrost_flag.window_stats(now_ts)
         return {
             "integration_version": INTEGRATION_VERSION,
             "ha_version": HA_VERSION,
@@ -1152,11 +1154,24 @@ class HeatPumpPerformanceRuntime:
             "thermal_mode": self.thermal_mode,
             "health": health,
             "warnings": warnings,
+            "info": info,
+            # Energy effect in kWh of each finding (None: not derivable). The
+            # defrost flag mismatch books nothing: energy follows the power sign.
+            "impact_kwh": {
+                "meter_vs_calc": None
+                if deviation is None
+                else round(self.state.cmp_meter_kwh - self.state.cmp_calc_kwh, 2),
+                "defrost_loss_lifetime": round(life.calc_loss, 2),
+                "defrost_flag_mismatch": 0.0,
+            },
             "power_kw": self.state.calc_power_kw,
             "last_sample_status": self.state.calc_status,
             "inputs": {role: self.state.calc_latest.get(role) for role in ("flow", "supply", "return", "outdoor")},
             "input_issues": issues,
-            "samples": self.state.sample_stats.to_dict(),
+            "samples": {
+                **self.state.sample_stats.to_dict(),
+                "missing_inputs_24h": self.state.sample_stats.missing_in_window(now_ts),
+            },
             "meter_increments": self.state.increment_stats.to_dict(),
             "defrost": {
                 "source": "heat_pump" if self.defrost_from_heat_pump else "calculated",
@@ -1171,7 +1186,9 @@ class HeatPumpPerformanceRuntime:
                 "calculated_cycles": self._defrost.count,
                 "loss_kwh_lifetime": round(life.calc_loss, 4),
                 "share_of_heat_pct": None if share is None else round(share, 2),
-                "flag": self._defrost_flag.to_dict() if self.data.get(CONF_DEFROST_ACTIVE) else None,
+                "flag": (
+                    {**self._defrost_flag.to_dict(), "window": flag_window} if has_flag else None
+                ),
             },
             "meter_vs_calc": {
                 "paired_meter_kwh": round(self.state.cmp_meter_kwh, 3),
@@ -1185,6 +1202,28 @@ class HeatPumpPerformanceRuntime:
             },
             "cop_gross_status": cop_state,
             "reference_cop": self.reference_cop(),
+        }
+
+    def calc_summary(self) -> dict[str, Any]:
+        """Small attribute set for the plausibility entity.
+
+        Kept short and rounded so that it changes rarely: every attribute change
+        is a state change for the recorder and for InfluxDB. The full details are
+        in the config entry diagnostics.
+        """
+        diag = self.calc_diagnostics()
+        flag = diag["defrost"]["flag"]
+        mismatch = None if flag is None else flag["window"]["mismatch_pct"]
+        return {
+            "integration_version": diag["integration_version"],
+            "warnings": diag["warnings"],
+            "info": diag["info"],
+            "impact_kwh": {
+                key: None if value is None else round(value, 1)
+                for key, value in diag["impact_kwh"].items()
+            },
+            "mismatch_pct_30d": None if mismatch is None else round(mismatch),
+            "missing_inputs_24h": diag["samples"]["missing_inputs_24h"],
         }
 
     def reference_cop(self) -> float | None:

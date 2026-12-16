@@ -369,6 +369,24 @@ def test_diagnostics_contain_versions_and_config(rt_module):
     assert "entities" in diag["config"] and "limits" in diag["config"]
 
 
+def test_entity_summary_is_small_and_rounded(rt_module):
+    import json
+
+    rt, _states, _clock = make_runtime(rt_module)
+    summary = rt.calc_summary()
+    assert set(summary) == {
+        "integration_version",
+        "warnings",
+        "info",
+        "impact_kwh",
+        "mismatch_pct_30d",
+        "missing_inputs_24h",
+    }
+    # Recorder / InfluxDB: the attribute payload stays small.
+    assert len(json.dumps(summary)) < 1000
+    assert "config" not in summary and "samples" not in summary
+
+
 # --- Counter glitches, replacements, periods (v0.3.0) -----------------------
 
 def make_meter_runtime(rt_module, extra=None):

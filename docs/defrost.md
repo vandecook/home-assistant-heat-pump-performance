@@ -90,13 +90,15 @@ integration does with it:
   is matched to it and is not counted as a mismatch.
 - Everything is shown in the attribute `defrost.flag` of `…_plausibility` and kept
   across restarts. `reset_history` with `reset_spikes: true` clears it.
-- With at least 5 cycles the plausibility entity warns when more than half of the
-  flagged cycles are not seen in the temperatures
-  (`defrost_flag_without_negative_power`) or when more than half of all cycles start
-  without the flag (`negative_power_without_defrost_flag`).
+- With at least 5 cycles in the last 30 days (`defrost.flag.window`), the plausibility
+  entity shows an **info** note in `info` when more than half of the flagged cycles
+  are not seen in the temperatures (`defrost_flag_without_negative_power`) or when more
+  than half of all cycles start without the flag (`negative_power_without_defrost_flag`).
+  Info notes do not change the health state; the energy is booked by the sign of the
+  power either way.
 
 A flag that is `on` all the time (for example an "ice monitoring" state that is not a
-real defrost signal) produces many unconfirmed cycles and shows up as a warning. Check
+real defrost signal) produces many unconfirmed cycles and shows up as an info note. Check
 what your entity really means before relying on it.
 
 ### Choosing the source for count and duration
