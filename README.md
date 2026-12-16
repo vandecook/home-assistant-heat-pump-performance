@@ -2,7 +2,7 @@
 
 **English** | [Deutsch](README.de.md)
 
-**Current version: 0.3.1**
+**Current version: 0.4.0**
 
 Repository: https://github.com/vandecook/home-assistant-heat-pump-performance
 
@@ -22,6 +22,7 @@ No template sensors, helpers or utility meters are needed.
 - [Thermal energy: heat meter or calculation](#thermal-energy-heat-meter-or-calculation)
 - [Working ratios](#working-ratios)
 - [Defrost](#defrost)
+- [Heat per compressor run](#heat-per-compressor-run)
 - [Plausibility checks and diagnostics](#plausibility-checks-and-diagnostics)
 - [Entities](#entities)
 - [Setup, periods and persistence](#setup-periods-and-persistence)
@@ -49,6 +50,7 @@ All input entities and units can be changed later in the options flow.
 | Supply (flow) temperature | no* | calculated heat |
 | Return temperature | no* | calculated heat |
 | Outdoor temperature | no | only for the manufacturer reference COP |
+| Compressor running | no | heat per compressor run, see [below](#heat-per-compressor-run) |
 
 \* Flow rate, supply and return temperature must be configured **together**.
 Without them the integration behaves exactly like 0.1.14.
@@ -175,6 +177,34 @@ on (negative energy before the signal is booked afterwards). Default is *calcula
 
 Details: [docs/defrost.md](docs/defrost.md).
 
+## Heat per compressor run
+
+Since 0.4.0. With the optional input **Compressor running** (e.g. a
+`binary_sensor` of the heat pump) the heat of every single run is recorded:
+
+- When the flag turns on, the start time and the heat meter reading are stored;
+  when it turns off, the difference is formed. The accepted (plausibility-checked)
+  meter reading is used.
+- Runs shorter than the **minimum run duration** (default 120 s) are discarded
+  and only counted (`discarded_runs`).
+- Defrosts during a run stay included in the heat (net meter difference). With a
+  defrost signal or the calculation, the number and duration of defrosts are
+  listed per run.
+- With flow/supply/return configured, each run also carries the **calculated**
+  net heat (`calc_heat_kwh`, heat minus defrost loss). It resolves much finer than
+  a meter with 1 kWh steps, which shows only whole kWh for short runs.
+- `unavailable`/`unknown` do not end a run. The list and a run in progress are
+  kept in the integration's storage and survive a restart. If the compressor is
+  off after the restart, the open run is dropped because its end is unknown.
+
+Sensor `…_heat_last_run` ("Wärme letzter Lauf", kWh) with the attributes `start`,
+`end`, `duration_min`, `calc_heat_kwh`, `defrost_count`, `defrost_min`,
+`compressor_running`, `current_run_start`, `discarded_runs` and `runs`: the recent
+runs (newest first), each with `start`, `end`, `duration_min`, `heat_kwh`,
+`calc_heat_kwh` and, where available, `defrost_count`/`defrost_min`. Minimum run
+duration and number of runs kept (default 20) are in the last options step.
+`runs` is not written to the recorder database.
+
 ## Plausibility checks and diagnostics
 
 Every check is counted per reason and shown in the diagnostics.
@@ -258,6 +288,7 @@ existing entity ID after a rename; the `unique_id` is based on the config entry)
 | `…_meter_deviation` | heat meter vs. calculation in %, over the windows in which both were booked for the same time span (needs ≥ 10 kWh) |
 | `…_meter_deviation_daily` | today's heat meter energy vs. today's calculated heat in % (needs ≥ 10 kWh) |
 | `…_defrost_energy`, `…_defrost_count` | calculated defrost loss and detected cycles |
+| `…_heat_last_run` | heat of the last compressor run, recent runs in the attribute `runs` (since 0.4.0, only with "Compressor running") |
 | `…_cop_reference` | manufacturer COP at the current outdoor temperature (valid for 35 °C flow) |
 | `…_spike_count` | rejected heat meter spikes; attributes also show rejected electrical readings and confirmed counter replacements |
 | `…_plausibility`, `…_input_diagnostics` | diagnostics (see above) |

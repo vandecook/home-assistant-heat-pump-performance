@@ -23,6 +23,7 @@ from .const import (
     DEFROST_SOURCE_CALCULATED,
     DEFROST_SOURCE_HEAT_PUMP,
     DEFROST_SOURCES,
+    CONF_COMPRESSOR_ACTIVE,
     CONF_DHW_ACTIVE,
     CONF_ELECTRICAL_ENERGY,
     CONF_ELECTRICAL_ENERGY_UNIT,
@@ -58,6 +59,10 @@ from .const import (
     ENERGY_UNITS,
     FLOW_UNITS,
     MODE_METER,
+    CONF_RUN_HISTORY_SIZE,
+    CONF_RUN_MIN_DURATION,
+    DEFAULT_RUN_HISTORY_SIZE,
+    DEFAULT_RUN_MIN_DURATION_S,
     POWER_UNITS,
     SYSTEM_HP,
     SYSTEM_TYPES,
@@ -78,6 +83,7 @@ _OPTIONAL_INPUT_KEYS = (
     CONF_SUPPLY_TEMP,
     CONF_RETURN_TEMP,
     CONF_OUTDOOR_TEMP,
+    CONF_COMPRESSOR_ACTIVE,
 )
 _OPTIONAL_UNIT_KEYS = (
     CONF_FLOW_UNIT,
@@ -163,6 +169,8 @@ def _calc_settings_schema(data: dict[str, Any]) -> dict[Any, Any]:
         ),
         vol.Required(CONF_DEFROST_DELTA_T, default=value(CONF_DEFROST_DELTA_T, 0.5)): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=10)),
         vol.Required(CONF_DEFROST_MIN_DURATION, default=value(CONF_DEFROST_MIN_DURATION, 60)): vol.All(vol.Coerce(float), vol.Range(min=5, max=600)),
+        vol.Required(CONF_RUN_MIN_DURATION, default=value(CONF_RUN_MIN_DURATION, DEFAULT_RUN_MIN_DURATION_S)): vol.All(vol.Coerce(float), vol.Range(min=0, max=7200)),
+        vol.Required(CONF_RUN_HISTORY_SIZE, default=value(CONF_RUN_HISTORY_SIZE, DEFAULT_RUN_HISTORY_SIZE)): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
     }
     for key in (CONF_REF_COP_COLD, CONF_REF_COP_WARM):
         current = data.get(key)
@@ -225,6 +233,7 @@ class HeatPumpPerformanceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Optional(CONF_SUPPLY_TEMP): _entity_selector(),
                 vol.Optional(CONF_RETURN_TEMP): _entity_selector(),
                 vol.Optional(CONF_OUTDOOR_TEMP): _entity_selector(),
+                vol.Optional(CONF_COMPRESSOR_ACTIVE): _operation_flag_selector(),
             }
         )
         if user_input:
@@ -353,6 +362,7 @@ class HeatPumpPerformanceOptionsFlow(config_entries.OptionsFlow):
             (CONF_SUPPLY_TEMP, _entity_selector()),
             (CONF_RETURN_TEMP, _entity_selector()),
             (CONF_OUTDOOR_TEMP, _entity_selector()),
+            (CONF_COMPRESSOR_ACTIVE, _operation_flag_selector()),
         )
         for key, entity_selector in optional_selectors:
             # A default would be re-inserted by voluptuous when the user clears

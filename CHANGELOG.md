@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+**New**
+
+- Heat per compressor run: new optional input *Compressor running*. On every
+  start the heat meter reading is stored, on every stop the difference is booked.
+  Runs shorter than the minimum run duration (option, default 120 s) are
+  discarded.
+- New sensor `…_heat_last_run` (kWh) with the recent runs in the attribute `runs`
+  (start, end, duration, meter heat, calculated net heat, defrost count and
+  duration). The list is persisted and survives restarts; the number of runs kept
+  is an option (default 20).
+
 ## 0.3.1
 
 **New**
