@@ -169,11 +169,13 @@ on (negative energy before the signal is booked afterwards). Default is *calcula
   by more than the defrost threshold while the flag is on or within 2 minutes after
   it went off).
 - Cycles seen in the temperatures without the flag are counted too.
-- The counters are in the attribute `defrost.flag` of `…_plausibility`. With at least
-  5 cycles the entity warns when more than half of the flagged cycles are not seen in
-  the temperatures, or more than half of all cycles start without the flag.
-- A flag that is on all the time (for example an "ice monitoring" state) shows up as a
-  warning, so check what your entity really means.
+- The counters are in the attribute `defrost.flag` of `…_plausibility`, with the last
+  30 days in `defrost.flag.window` and the share as `mismatch_pct_30d`.
+- A mismatch is an **info** note (`info` of `…_plausibility`), not a warning: the energy
+  is booked by the sign of the power either way, so the flag cannot change the numbers.
+  The health state stays `ok`.
+- A flag that is on all the time (for example an "ice monitoring" state) shows up as an
+  info note, so check what your entity really means.
 
 Details: [docs/defrost.md](docs/defrost.md).
 
@@ -255,11 +257,12 @@ afterwards, the replacement is reverted. Short dropouts (`unavailable`) only tur
 
 **Diagnostic entities**
 
-- `…_plausibility`: state `inactive`, `ok`, `warning` or `error`; all details
-  (counters per reason, meter vs. calculation, defrost share, last rejection) are
-  attributes. The attributes also carry `integration_version`, `ha_version` and a
-  `config` block (configured entities, limits, defrost settings), so a copied dump
-  is self-contained when you ask for help or report an issue.
+- `…_plausibility`: state `inactive`, `ok`, `warning` or `error`. The attributes are a
+  short summary: `warnings` (affect the numbers), `info` (notes), `impact_kwh` (energy
+  effect per finding), `mismatch_pct_30d` and `missing_inputs_24h`. Kept small on purpose,
+  so the recorder and InfluxDB do not grow. The full details (counters per reason,
+  meter vs. calculation, defrost share, `config` block) are in the **diagnostics
+  download**, which is self-contained when you ask for help or report an issue.
 - `…_input_diagnostics`: every configured input with raw state, unit, normalized
   value, previous value and delta, bucket totals per period, backfill status and a
   `calculation` block with effective thermal energy, calculated heat and defrost

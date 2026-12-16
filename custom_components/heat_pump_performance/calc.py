@@ -61,7 +61,12 @@ COP_MAX_PLAUSIBLE = 8.0
 COP_MIN_ENERGY_KWH = 2.0
 DEFROST_FLAG_GRACE_S = 120.0
 DEFROST_FLAG_MIN_CYCLES = 5
-DEFROST_FLAG_MISMATCH_WARN_PCT = 50.0
+# The flag cross-check is informational (it never changes the booked energy), so
+# its threshold only decides whether an info note is shown. Counted over a rolling
+# window so that an old mismatch stops counting once the cause is fixed.
+DEFROST_FLAG_MISMATCH_INFO_PCT = 50.0
+DEFROST_FLAG_WINDOW_DAYS = 30
+MISSING_WINDOW_HOURS = 24
 
 
 def flow_to_m3h(value: float, unit: str) -> float:
@@ -206,7 +211,11 @@ def cop_status(thermal_kwh: float, electrical_kwh: float) -> str:
 
 # --- Statistics and health --------------------------------------------------
 class PlausibilityStats:
-    """Count accepted and rejected samples/increments per reason."""
+    """Count accepted and rejected samples/increments per reason.
+
+    Missing-input rejects are also counted per hour (a small bounded dict), so the
+    rate of the last 24 hours is known without storing every event.
+    """
 
     def __init__(self) -> None:
         self.accepted = 0
@@ -214,6 +223,7 @@ class PlausibilityStats:
         self.consecutive_rejects = 0
         self.last_rejected: dict[str, Any] = {}
         self.last_accepted_ts: float | None = None
+        self.missing_by_hour: dict[int, int] = {}
 
     def record_ok(self, ts: float) -> None:
         self.accepted += 1
@@ -224,6 +234,17 @@ class PlausibilityStats:
         self.rejected[reason] = self.rejected.get(reason, 0) + 1
         self.consecutive_rejects += 1
         self.last_rejected = {"reason": reason, "ts": ts, **(details or {})}
+        if reason == STATUS_MISSING:
+            hour = int(ts // 3600)
+            self.missing_by_hour[hour] = self.missing_by_hour.get(hour, 0) + 1
+            keep_from = hour - 2 * MISSING_WINDOW_HOURS
+            for old in [h for h in self.missing_by_hour if h < keep_from]:
+                del self.missing_by_hour[old]
+
+    def missing_in_window(self, ts: float, hours: int = MISSING_WINDOW_HOURS) -> int:
+        """Missing-input rejects in the last ``hours`` hours (calendar hours)."""
+        first = int(ts // 3600) - hours + 1
+        return sum(count for hour, count in self.missing_by_hour.items() if hour >= first)
 
     @property
     def rejected_total(self) -> int:
@@ -236,6 +257,7 @@ class PlausibilityStats:
             "consecutive_rejects": self.consecutive_rejects,
             "last_rejected": dict(self.last_rejected),
             "last_accepted_ts": self.last_accepted_ts,
+            "missing_by_hour": {str(h): c for h, c in self.missing_by_hour.items()},
         }
 
     @classmethod
@@ -248,6 +270,9 @@ class PlausibilityStats:
         stats.consecutive_rejects = int(data.get("consecutive_rejects", 0))
         stats.last_rejected = dict(data.get("last_rejected") or {})
         stats.last_accepted_ts = data.get("last_accepted_ts")
+        stats.missing_by_hour = {
+            int(h): int(c) for h, c in (data.get("missing_by_hour") or {}).items()
+        }
         return stats
 
 
@@ -259,9 +284,12 @@ def assess_health(
     meter_deviation: float | None,
     defrost_share: float | None,
     cop_gross_status: str | None,
-    extra_warnings: list[str] | None = None,
 ) -> tuple[str, list[str]]:
-    """Derive ``(state, warnings)`` with state in inactive/ok/warning/error."""
+    """Derive ``(state, warnings)`` with state in inactive/ok/warning/error.
+
+    Only findings that change the booked energy or its reliability are warnings.
+    The defrost flag cross-check is informational and reported separately.
+    """
     if not configured:
         return "inactive", []
     warnings: list[str] = []
@@ -272,13 +300,14 @@ def assess_health(
         warnings.append(f"{issue}_input:{role}")
         if issue == "missing":
             error = True
+    # Whole percent: the defrost share moves with every sample, and a changing
+    # string would be a new state for the recorder and InfluxDB.
     if meter_deviation is not None and abs(meter_deviation) > METER_DEVIATION_WARN_PCT:
-        warnings.append(f"meter_deviation:{meter_deviation:.1f}%")
+        warnings.append(f"meter_deviation:{meter_deviation:.0f}%")
     if defrost_share is not None and defrost_share > DEFROST_SHARE_WARN_PCT:
-        warnings.append(f"defrost_share_high:{defrost_share:.1f}%")
+        warnings.append(f"defrost_share_high:{defrost_share:.0f}%")
     if cop_gross_status in ("too_high", "too_low"):
         warnings.append(f"cop_{cop_gross_status}")
-    warnings.extend(extra_warnings or [])
     if error:
         return "error", warnings
     return ("warning" if warnings else "ok"), warnings
@@ -459,6 +488,47 @@ class DefrostFlagTracker:
         self._last_off_ts: float | None = None
         self._last_unconfirmed = False
         self._pending_detected: float | None = None
+        # Per UTC day: [flag cycles, not seen in temperatures, detected without flag].
+        # Only the last DEFROST_FLAG_WINDOW_DAYS days are kept (bounded storage).
+        self.days: dict[int, list[int]] = {}
+        self._last_not_seen_day: int | None = None
+
+    @staticmethod
+    def _day_key(ts: float) -> int:
+        return int(ts // 86400)
+
+    def _bucket(self, ts: float) -> list[int]:
+        key = self._day_key(ts)
+        bucket = self.days.get(key)
+        if bucket is None:
+            bucket = self.days[key] = [0, 0, 0]
+            cutoff = key - DEFROST_FLAG_WINDOW_DAYS
+            for old in [k for k in self.days if k <= cutoff]:
+                del self.days[old]
+        return bucket
+
+    def window(self, ts: float) -> tuple[int, int, int]:
+        """(cycles, not seen, detected without flag) over the rolling window."""
+        first = self._day_key(ts) - DEFROST_FLAG_WINDOW_DAYS + 1
+        cycles = not_seen = detected = 0
+        for key, (c, u, d) in self.days.items():
+            if key >= first:
+                cycles += c
+                not_seen += u
+                detected += d
+        return cycles, not_seen, detected
+
+    def window_stats(self, ts: float) -> dict[str, Any]:
+        cycles, not_seen, detected = self.window(ts)
+        total = cycles + detected
+        mismatch = detected / total * 100.0 if total >= DEFROST_FLAG_MIN_CYCLES else None
+        return {
+            "window_days": DEFROST_FLAG_WINDOW_DAYS,
+            "flag_cycles": cycles,
+            "not_seen_in_temperatures": not_seen,
+            "detected_without_flag": detected,
+            "mismatch_pct": None if mismatch is None else round(mismatch, 1),
+        }
 
     def seed(self, ts: float, on: bool) -> None:
         """Take over the current flag state at startup without counting a cycle."""
@@ -476,6 +546,7 @@ class DefrostFlagTracker:
                 late = False
             self.flag_on = True
             self.flag_cycles += 1
+            self._bucket(ts)[0] += 1
             self._cycle_start = ts
             self._seen_negative = late
         elif not on and self.flag_on:
@@ -488,6 +559,8 @@ class DefrostFlagTracker:
             else:
                 self.unconfirmed += 1
                 self._last_unconfirmed = True
+                self._bucket(ts)[1] += 1
+                self._last_not_seen_day = self._day_key(ts)
             self._cycle_start = None
             self._last_off_ts = ts
 
@@ -511,6 +584,7 @@ class DefrostFlagTracker:
         ):
             # No flag followed within the tolerance: now it counts as without flag.
             self.detected_without_flag += 1
+            self._bucket(ts)[2] += 1
             self._pending_detected = None
         if self.flag_on:
             if negative:
@@ -520,21 +594,30 @@ class DefrostFlagTracker:
         if negative and in_grace and self._last_unconfirmed:
             # The temperatures reacted a little after the flag went off.
             self.unconfirmed = max(0, self.unconfirmed - 1)
+            bucket = self.days.get(self._last_not_seen_day) if self._last_not_seen_day is not None else None
+            if bucket is not None and bucket[1] > 0:
+                bucket[1] -= 1
             self.confirmed += 1
             self._last_unconfirmed = False
         if cycle_started and not in_grace and self._pending_detected is None:
             self._pending_detected = ts
 
-    def warnings(self) -> list[str]:
+    def info_notes(self, ts: float) -> list[str]:
+        """Informational notes on the mismatch over the rolling window.
+
+        Not warnings: the booked energy follows the sign of the power, the flag
+        only cross-checks it.
+        """
+        cycles, not_seen, detected = self.window(ts)
         out: list[str] = []
-        if self.flag_cycles >= DEFROST_FLAG_MIN_CYCLES:
-            share = self.unconfirmed / self.flag_cycles * 100.0
-            if share > DEFROST_FLAG_MISMATCH_WARN_PCT:
+        if cycles >= DEFROST_FLAG_MIN_CYCLES:
+            share = not_seen / cycles * 100.0
+            if share > DEFROST_FLAG_MISMATCH_INFO_PCT:
                 out.append(f"defrost_flag_without_negative_power:{share:.0f}%")
-        total = self.flag_cycles + self.detected_without_flag
+        total = cycles + detected
         if total >= DEFROST_FLAG_MIN_CYCLES:
-            share = self.detected_without_flag / total * 100.0
-            if share > DEFROST_FLAG_MISMATCH_WARN_PCT:
+            share = detected / total * 100.0
+            if share > DEFROST_FLAG_MISMATCH_INFO_PCT:
                 out.append(f"negative_power_without_defrost_flag:{share:.0f}%")
         return out
 
@@ -546,6 +629,7 @@ class DefrostFlagTracker:
             "confirmed_by_temperatures": self.confirmed,
             "not_seen_in_temperatures": self.unconfirmed,
             "detected_without_flag": self.detected_without_flag,
+            "days": {str(k): list(v) for k, v in self.days.items()},
         }
 
     def restore(self, raw: dict[str, Any] | None) -> None:
@@ -555,6 +639,12 @@ class DefrostFlagTracker:
         self.confirmed = int(raw.get("confirmed_by_temperatures", 0) or 0)
         self.unconfirmed = int(raw.get("not_seen_in_temperatures", 0) or 0)
         self.detected_without_flag = int(raw.get("detected_without_flag", 0) or 0)
+        # Storage written before the rolling window existed has no "days": the
+        # window starts empty and fills up from the next cycles on.
+        self.days = {
+            int(k): [int(x) for x in v][:3] + [0] * (3 - len(v))
+            for k, v in (raw.get("days") or {}).items()
+        }
 
     def reset(self) -> None:
         self.flag_cycles = 0
@@ -562,6 +652,8 @@ class DefrostFlagTracker:
         self.confirmed = 0
         self.unconfirmed = 0
         self.detected_without_flag = 0
+        self.days = {}
+        self._last_not_seen_day = None
         self._pending_detected = None
 
 
@@ -662,6 +754,12 @@ class CounterGuard:
 # minus defrost loss, kWh), ``defrost_count``/``defrost_s`` the cumulative
 # defrost counters. Any of them may be None when not available.
 RUN_READINGS = ("meter", "calc", "defrost_count", "defrost_s")
+# Counters that grow steadily: between two samples they are interpolated to the
+# event time. The defrost counters only change in steps and keep the last value.
+RUN_INTERPOLATED = ("meter", "calc")
+# Samples kept in memory to place late status changes in time. Not persisted.
+RUN_SAMPLE_WINDOW_S = 1200.0
+RUN_SAMPLE_MAX = 2000
 
 
 class RunTracker:
@@ -680,10 +778,69 @@ class RunTracker:
         self.active: dict[str, Any] | None = None
         self.runs: list[dict[str, Any]] = []
         self.discarded = 0
+        self._samples: list[tuple[float, dict[str, float | None], bool]] = []
 
     @property
     def last(self) -> dict[str, Any] | None:
         return self.runs[0] if self.runs else None
+
+    def record_sample(
+        self, ts: float, readings: dict[str, float | None], counter_update: bool = False
+    ) -> None:
+        """Remember the readings at ``ts``.
+
+        ``counter_update`` marks a report of the heat meter or of a calculation
+        input: only such a sample shows the counter after a point in time.
+        """
+        self._samples.append((ts, {key: readings.get(key) for key in RUN_READINGS}, counter_update))
+        cutoff = ts - RUN_SAMPLE_WINDOW_S
+        first_in = next(
+            (i for i, sample in enumerate(self._samples) if sample[0] >= cutoff), len(self._samples)
+        )
+        # Keep the last counter report before the window (the anchor for
+        # interpolating a status that is still inside it) and the last sample before it.
+        keep_from = max(first_in - 1, 0)
+        for i in range(first_in - 1, -1, -1):
+            if self._samples[i][2]:
+                keep_from = i
+                break
+        keep_from = max(keep_from, len(self._samples) - RUN_SAMPLE_MAX)
+        if keep_from > 0:
+            del self._samples[:keep_from]
+
+    def reading_at(self, ts: float) -> tuple[dict[str, float | None] | None, bool]:
+        """Counter readings at the time ``ts`` (a status change, not its arrival).
+
+        Returns ``(readings, bracketed)``. ``readings`` is None when no sample is
+        older than ``ts``. ``bracketed`` is True when a counter report (meter or
+        calculation input) arrived at or after ``ts`` as well; then meter and calc
+        are interpolated between the last counter report before ``ts`` and that
+        one. Without it they are the last known values.
+        """
+        before: tuple[float, dict[str, float | None], bool] | None = None
+        before_counter: tuple[float, dict[str, float | None], bool] | None = None
+        after: tuple[float, dict[str, float | None], bool] | None = None
+        for sample in self._samples:
+            if sample[0] <= ts:
+                before = sample
+                if sample[2]:
+                    before_counter = sample
+            elif sample[2]:
+                after = sample
+                break
+        if before is None:
+            return None, False
+        readings: dict[str, float | None] = dict(before[1])
+        if after is None or before_counter is None:
+            return readings, False
+        t0, values0, _ = before_counter
+        t1, values1, _ = after
+        frac = (ts - t0) / (t1 - t0) if t1 > t0 else 0.0
+        for key in RUN_INTERPOLATED:
+            a, b = values0.get(key), values1.get(key)
+            if a is not None and b is not None:
+                readings[key] = a + (b - a) * frac
+        return readings, True
 
     def start(self, ts: float, iso: str, readings: dict[str, float | None]) -> None:
         self.active = {

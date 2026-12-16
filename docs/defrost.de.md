@@ -88,13 +88,15 @@ Arbeitszahl also nie. Die Integration macht damit Folgendes:
   einschaltet, wird ihr zugeordnet und nicht als Abweichung gezählt.
 - Alles steht im Attribut `defrost.flag` von `…_plausibility` und bleibt über Neustarts
   erhalten. `reset_history` mit `reset_spikes: true` setzt es zurück.
-- Ab 5 Vorgängen warnt die Plausibilitäts-Entität, wenn mehr als die Hälfte der
+- Ab 5 Vorgängen in den letzten 30 Tagen (`defrost.flag.window`) zeigt die
+  Plausibilitäts-Entität einen **Info-Hinweis** in `info`, wenn mehr als die Hälfte der
   gemeldeten Vorgänge in den Temperaturen nicht zu sehen ist
   (`defrost_flag_without_negative_power`) oder wenn mehr als die Hälfte aller Vorgänge
-  ohne das Signal beginnt (`negative_power_without_defrost_flag`).
+  ohne das Signal beginnt (`negative_power_without_defrost_flag`). Info-Hinweise ändern
+  den Zustand nicht; die Energie wird ohnehin nach dem Vorzeichen der Leistung gebucht.
 
 Ein Signal, das dauernd `on` ist (zum Beispiel eine „Eisüberwachung", die kein echtes
-Abtausignal ist), erzeugt viele unbestätigte Vorgänge und zeigt sich als Warnung. Prüfe,
+Abtausignal ist), erzeugt viele unbestätigte Vorgänge und zeigt sich als Info-Hinweis. Prüfe,
 was deine Entität wirklich bedeutet, bevor du dich darauf verlässt.
 
 ### Quelle für Anzahl und Dauer wählen

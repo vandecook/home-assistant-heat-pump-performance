@@ -227,6 +227,10 @@ async def test_heat_per_run_sensor(hass: HomeAssistant, freezer) -> None:
     freezer.tick(timedelta(seconds=20))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
+    # No meter report after the stop: the run is booked when the wait ends.
+    freezer.tick(timedelta(minutes=5, seconds=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
 
     state = hass.states.get("sensor.wp_hp_heat_last_run")
     assert float(state.state) == pytest.approx(2.0)

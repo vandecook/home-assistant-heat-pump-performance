@@ -175,12 +175,13 @@ Gegenprüfung, und der Abtauverlust wird nur gebucht, solange das Signal an ist
 - Jeder gemeldete Vorgang wird mit den Wassertemperaturen verglichen (Vorlauf unter dem
   Rücklauf um mehr als die Abtau-Schwelle, solange das Signal an ist oder bis 2 Minuten danach).
 - Vorgänge, die in den Temperaturen ohne Signal zu sehen sind, werden ebenfalls gezählt.
-- Die Zähler stehen im Attribut `defrost.flag` von `…_plausibility`. Ab 5 Vorgängen
-  warnt die Entität, wenn mehr als die Hälfte der gemeldeten Vorgänge in den
-  Temperaturen nicht zu sehen ist oder mehr als die Hälfte aller Vorgänge ohne Signal
-  beginnt.
+- Die Zähler stehen im Attribut `defrost.flag` von `…_plausibility`, mit den letzten
+  30 Tagen in `defrost.flag.window` und dem Anteil als `mismatch_pct_30d`.
+- Eine Abweichung ist eine **Info** (`info` von `…_plausibility`), keine Warnung: Die
+  Energie wird ohnehin nach dem Vorzeichen der Leistung gebucht, das Signal kann die
+  Zahlen also nicht verändern. Der Zustand bleibt `ok`.
 - Ein Signal, das dauernd an ist (zum Beispiel eine „Eisüberwachung"), zeigt sich als
-  Warnung. Prüfe also, was deine Entität wirklich bedeutet.
+  Info-Hinweis. Prüfe also, was deine Entität wirklich bedeutet.
 
 Details: [docs/defrost.de.md](docs/defrost.de.md).
 
@@ -266,11 +267,12 @@ Kurze Ausfälle (`unavailable`) setzen `data_quality` erst nach 5 Minuten auf
 
 **Diagnose-Entitäten**
 
-- `…_plausibility`: Zustand `inactive`, `ok`, `warning` oder `error`; alle Details
-  (Zähler je Grund, Zähler gegen Berechnung, Abtauanteil, letzte Ablehnung) sind
-  Attribute. Die Attribute enthalten außerdem `integration_version`, `ha_version` und
-  einen `config`-Block (konfigurierte Entitäten, Grenzwerte, Abtau-Einstellungen).
-  Ein kopierter Dump ist damit eigenständig, wenn du Hilfe suchst oder einen Fehler
+- `…_plausibility`: Zustand `inactive`, `ok`, `warning` oder `error`. Die Attribute sind
+  eine kurze Zusammenfassung: `warnings` (betreffen die Zahlen), `info` (Hinweise),
+  `impact_kwh` (Energieeffekt je Befund), `mismatch_pct_30d` und `missing_inputs_24h`.
+  Bewusst klein gehalten, damit Recorder und InfluxDB nicht anwachsen. Alle Details
+  (Zähler je Grund, Zähler gegen Berechnung, Abtauanteil, letzte Ablehnung und ein
+  `config`-Block) stehen im **Diagnose-Download**. Dieser Dump ist eigenständig, wenn du Hilfe suchst oder einen Fehler
   meldest.
 - `…_input_diagnostics`: jeder konfigurierte Eingang mit Rohzustand, Einheit,
   normiertem Wert, vorherigem Wert und Delta, Summen je Zeitraum, Backfill-Status

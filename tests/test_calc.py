@@ -170,6 +170,20 @@ def test_health_assessment():
     assert state == "warning" and len(warns) == 3
 
 
+def test_missing_input_rate_counts_last_24_hours_only_and_stays_bounded():
+    stats = calc.PlausibilityStats()
+    stats.record_reject(3600 * 10, calc.STATUS_MISSING)
+    stats.record_reject(3600 * 10 + 5, calc.STATUS_MISSING)
+    stats.record_reject(3600 * 10 + 9, calc.STATUS_DELTA_T)  # not a missing input
+    assert stats.missing_in_window(3600 * 20) == 2
+    assert stats.missing_in_window(3600 * 40) == 0  # older than 24 hours
+    # Old hours are pruned, so the dict does not grow with the runtime.
+    stats.record_reject(3600 * 500, calc.STATUS_MISSING)
+    assert set(stats.missing_by_hour) == {500}
+    again = calc.PlausibilityStats.from_dict(stats.to_dict())
+    assert again.missing_by_hour == {500: 1}
+
+
 def test_integrator_remembers_gaps_for_cross_checks():
     integ = calc.ThermalIntegrator(max_gap_s=300)
     integ.step(0, 1.0)
@@ -235,18 +249,45 @@ def test_detected_cycle_without_flag_is_counted_outside_grace_only():
     assert t.detected_without_flag == 1
 
 
-def test_defrost_flag_seed_does_not_count_a_cycle_and_warnings():
+def test_defrost_flag_seed_does_not_count_a_cycle_and_info_notes():
     t = _tracker()
     t.seed(0, True)
     assert t.flag_cycles == 0 and t.flag_on
     t = _tracker()
-    t.flag_cycles = 6
-    t.unconfirmed = 5
-    assert t.warnings() and t.warnings()[0].startswith("defrost_flag_without_negative_power")
+    t.days = {0: [6, 5, 0]}
+    assert t.info_notes(0)[0].startswith("defrost_flag_without_negative_power")
     t = _tracker()
-    t.flag_cycles = 1
-    t.detected_without_flag = 5
-    assert t.warnings() and t.warnings()[0].startswith("negative_power_without_defrost_flag")
+    t.days = {0: [1, 0, 5]}
+    assert t.info_notes(0)[0].startswith("negative_power_without_defrost_flag")
+
+
+def test_defrost_flag_window_ignores_days_outside_the_window():
+    t = _tracker()
+    t.days = {0: [10, 10, 0]}
+    assert t.window(5 * 86400)[0] == 10
+    assert t.window(40 * 86400)[0] == 0  # 30-day window has moved on
+    assert t.info_notes(40 * 86400) == []
+
+
+def test_defrost_flag_counts_per_day_and_reclassification_keeps_buckets_consistent():
+    t = _tracker()
+    day = 3 * 86400
+    t.flag_changed(day, True)
+    t.flag_changed(day + 100, False)  # not seen in temperatures
+    assert t.window(day + 100) == (1, 1, 0)
+    t.delta_sample(day + 150, -2.0, False)  # late reaction confirms it
+    assert t.window(day + 150) == (1, 0, 0)
+    assert t.window_stats(day + 150)["mismatch_pct"] is None  # too few cycles
+
+
+def test_defrost_flag_persistence_keeps_the_window():
+    t = _tracker()
+    t.days = {5: [2, 1, 3]}
+    u = _tracker()
+    u.restore(t.to_dict())
+    assert u.days == {5: [2, 1, 3]}
+    u.restore({"cycles": 1})  # storage without window data
+    assert u.days == {}
 
 
 def test_defrost_flag_persistence_roundtrip():
@@ -373,3 +414,58 @@ def test_run_tracker_roundtrip():
     assert t2.runs == t.runs and t2.active == t.active
     t2.restore(None)
     assert t2.runs == [] and t2.active is None
+
+
+def test_run_reading_at_interpolates_between_samples():
+    t = calc.RunTracker(min_duration_s=0)
+    t.record_sample(100, {"meter": 10.0, "calc": 1.0}, counter_update=True)
+    t.record_sample(200, {"meter": 12.0, "calc": 2.0}, counter_update=True)
+    readings, bracketed = t.reading_at(150)
+    assert bracketed is True
+    assert readings["meter"] == pytest.approx(11.0)
+    assert readings["calc"] == pytest.approx(1.5)
+
+
+def test_run_reading_at_without_later_sample_is_not_bracketed():
+    t = calc.RunTracker(min_duration_s=0)
+    t.record_sample(100, {"meter": 10.0})
+    readings, bracketed = t.reading_at(150)
+    assert bracketed is False
+    assert readings["meter"] == 10.0
+    assert t.reading_at(50) == (None, False)
+
+
+def test_run_late_start_and_late_stop_book_at_event_time():
+    """A status that arrives late books at its event time, not at arrival."""
+    t = calc.RunTracker(min_duration_s=120)
+    for ts, meter in ((100, 10.0), (200, 12.0), (400, 15.0), (500, 16.0)):
+        t.record_sample(ts, {"meter": meter}, counter_update=True)
+    # Start happened at 150 (the flag arrived at 210): meter at 150 is 11.0.
+    readings, _ = t.reading_at(150)
+    t.start(150, "start-iso", readings)
+    # Stop at 350; the next meter reading (at 400) brackets it: 14.25.
+    readings, bracketed = t.reading_at(350)
+    assert bracketed is True
+    run = t.stop(350, "stop-iso", readings)
+    assert run is not None
+    assert run["duration_min"] == pytest.approx(200 / 60.0, abs=0.1)
+    assert run["heat_kwh"] == pytest.approx(3.25)
+
+
+def test_run_sample_buffer_is_pruned_but_keeps_the_counter_anchor():
+    t = calc.RunTracker(min_duration_s=0)
+    t.record_sample(0, {"meter": 1.0}, counter_update=True)
+    t.record_sample(500, {"meter": 2.0}, counter_update=True)
+    t.record_sample(calc.RUN_SAMPLE_WINDOW_S + 1000, {"meter": 2.0})
+    # The sample at 0 is outside the window; 500 stays as the counter anchor.
+    assert [sample[0] for sample in t._samples] == [500, calc.RUN_SAMPLE_WINDOW_S + 1000]
+
+
+def test_run_status_sample_does_not_close_the_interpolation():
+    """A status change reports no new counter value: it must not bracket."""
+    t = calc.RunTracker(min_duration_s=0)
+    t.record_sample(100, {"meter": 10.0}, counter_update=True)
+    t.record_sample(300, {"meter": 10.0})  # status change, counter unchanged
+    readings, bracketed = t.reading_at(200)
+    assert bracketed is False
+    assert readings["meter"] == 10.0
