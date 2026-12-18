@@ -219,8 +219,8 @@ Lauf; Arbeitszahlen, Summen und Tageswerte hängen nicht davon ab.
   laufender Lauf wird verworfen, weil Anfang und Ende nicht zusammen geprüft
   werden können.
 
-Sensor `…_heat_last_run` („Wärme letzter Lauf“, kWh) mit den Attributen `start`,
-`end`, `duration_min`, `calc_heat_kwh`, `defrost_count`, `defrost_min`,
+Sensor `…_heat_last_run` („Wärme letzter Lauf“, kWh; Quelle wie der Wärmemengen-Modus: Zähler, Zähler minus Abtau oder berechnet) mit den Attributen `start`,
+`end`, `duration_min`, `heat_source`, `meter_heat_kwh`, `calc_heat_kwh`, `defrost_count`, `defrost_min`,
 `compressor_running`, `run_source`, `current_run_start`, `discarded_runs` und `runs`: die
 letzten Läufe (neuester zuerst), je mit `start`, `end`, `duration_min`,
 `heat_kwh`, `calc_heat_kwh` und, falls vorhanden, `defrost_count`/`defrost_min`.

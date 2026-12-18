@@ -603,7 +603,12 @@ class HeatPumpReferenceCopSensor(HeatPumpBaseSensor):
 
 
 class HeatPumpLastRunHeatSensor(HeatPumpBaseSensor):
-    """Heat meter difference of the last compressor run, with the recent runs."""
+    """Heat of the last compressor run, from the thermal mode setting, with the recent runs.
+
+    The source follows the thermal mode: heat meter, heat meter minus defrost
+    loss, or the self-calculation. The meter difference of each run is kept
+    as ``meter_heat_kwh`` for comparison.
+    """
 
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
@@ -630,6 +635,8 @@ class HeatPumpLastRunHeatSensor(HeatPumpBaseSensor):
             "start": last.get("start"),
             "end": last.get("end"),
             "duration_min": last.get("duration_min"),
+            "heat_source": last.get("heat_source"),
+            "meter_heat_kwh": last.get("meter_heat_kwh"),
             "calc_heat_kwh": last.get("calc_heat_kwh"),
             "defrost_count": last.get("defrost_count"),
             "defrost_min": last.get("defrost_min"),

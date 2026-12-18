@@ -324,7 +324,7 @@ existing entity ID after a rename; the `unique_id` is based on the config entry)
 | `…_meter_deviation` | heat meter vs. calculation in %, over the windows in which both were booked for the same time span (needs ≥ 10 kWh) |
 | `…_meter_deviation_daily` | today's heat meter energy vs. today's calculated heat in % (needs ≥ 10 kWh) |
 | `…_defrost_energy`, `…_defrost_count` | calculated defrost loss and detected cycles |
-| `…_heat_last_run` | heat of the last compressor run, recent runs in the attribute `runs` (since 0.4.0, with heating/hot water active or "Compressor running") |
+| `…_heat_last_run` | heat of the last compressor run, source as set by the thermal mode (meter, meter minus defrost, or calculated), recent runs in the attribute `runs` (since 0.4.0, with heating/hot water active or "Compressor running") |
 | `…_cop_reference` | manufacturer COP at the current outdoor temperature (valid for 35 °C flow) |
 | `…_spike_count` | rejected heat meter spikes; attributes also show rejected electrical readings and confirmed counter replacements |
 | `…_meter_plausibility`, `…_plausibility`, `…_input_diagnostics` | diagnostics (see above) |

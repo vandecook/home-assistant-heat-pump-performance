@@ -9,6 +9,11 @@
   out of range, missing or stale inputs). It needs at least 100 evaluations in 24 h.
   Before, only 20 rejects in a row raised a finding, so an input that was
   often but not always wrong went unnoticed. Its attributes gain `reject_pct_24h`.
+- `…_heat_last_run` follows the setting *Wärmemengen-Modus* (`thermal_mode`): heat meter,
+  heat meter minus defrost loss, or self-calculation. Before, it always used the heat
+  meter difference, which is resolved in whole kWh, so short runs showed 0 kWh. Each run
+  keeps its source (`heat_source`) and the meter difference (`meter_heat_kwh`). Runs
+  without a usable value for the chosen source are discarded and counted.
 
 ## 0.4.2
 

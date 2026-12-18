@@ -457,6 +457,32 @@ def test_run_tracker_roundtrip():
     assert t2.runs == [] and t2.active is None
 
 
+def test_run_heat_source_calculated_uses_net_calculation():
+    """Calculated mode books the net calculation; the meter may be missing."""
+    t = calc.RunTracker(min_duration_s=0)
+    t.start(0, "s", {"meter": None, "calc": 1.0, "calc_loss": 0.2})
+    run = t.stop(600, "e", {"meter": None, "calc": 2.5, "calc_loss": 0.5},
+                 calc.RUN_HEAT_CALCULATED)
+    assert run["heat_kwh"] == 1.5 and run["heat_source"] == "calculated"
+    assert run["meter_heat_kwh"] is None and run["calc_heat_kwh"] == 1.5
+
+
+def test_run_heat_source_meter_minus_defrost_subtracts_loss():
+    t = calc.RunTracker(min_duration_s=0)
+    t.start(0, "s", {"meter": 10.0, "calc": 4.0, "calc_loss": 1.0})
+    run = t.stop(600, "e", {"meter": 13.0, "calc": 7.0, "calc_loss": 1.5},
+                 calc.RUN_HEAT_METER_MINUS_DEFROST)
+    assert run["heat_kwh"] == 2.5 and run["meter_heat_kwh"] == 3.0
+
+
+def test_run_heat_source_calculated_discards_without_calculation():
+    t = calc.RunTracker(min_duration_s=0)
+    t.start(0, "s", {"meter": 1.0, "calc": None})
+    assert t.stop(600, "e", {"meter": 2.0, "calc": None},
+                  calc.RUN_HEAT_CALCULATED) is None
+    assert t.runs == [] and t.discarded == 1
+
+
 def test_run_reading_at_interpolates_between_samples():
     t = calc.RunTracker(min_duration_s=0)
     t.record_sample(100, {"meter": 10.0, "calc": 1.0}, counter_update=True)

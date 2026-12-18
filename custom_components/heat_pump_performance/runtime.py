@@ -670,6 +670,7 @@ class HeatPumpPerformanceRuntime:
             "meter": self.state.last_values.get(self.data[CONF_THERMAL_ENERGY]),
             # Net heat: defrost losses during the run stay included.
             "calc": lifetime.calc_heat - lifetime.calc_loss if self.calc_enabled else None,
+            "calc_loss": lifetime.calc_loss if self.calc_enabled else None,
             "defrost_count": float(self.defrost_count) if has_defrost else None,
             "defrost_s": self.defrost_duration_s if has_defrost else None,
         }
@@ -728,7 +729,7 @@ class HeatPumpPerformanceRuntime:
         if self._run_stop_deadline_unsub is not None:
             self._run_stop_deadline_unsub()
             self._run_stop_deadline_unsub = None
-        self.runs.stop(ts, iso, readings)
+        self.runs.stop(ts, iso, readings, self.thermal_mode)
         self._schedule_save()
         self._notify()
 

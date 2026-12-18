@@ -841,12 +841,20 @@ class CounterGuard:
 # --- Heat per compressor run ------------------------------------------------
 # Readings taken at the start and end of a run. ``meter`` is the accepted heat
 # meter reading (kWh), ``calc`` the cumulative self-calculated net heat (heat
-# minus defrost loss, kWh), ``defrost_count``/``defrost_s`` the cumulative
-# defrost counters. Any of them may be None when not available.
-RUN_READINGS = ("meter", "calc", "defrost_count", "defrost_s")
+# minus defrost loss, kWh), ``calc_loss`` the cumulative self-calculated defrost
+# loss (kWh), ``defrost_count``/``defrost_s`` the cumulative defrost counters.
+# Any of them may be None when not available.
+RUN_READINGS = ("meter", "calc", "calc_loss", "defrost_count", "defrost_s")
 # Counters that grow steadily: between two samples they are interpolated to the
 # event time. The defrost counters only change in steps and keep the last value.
-RUN_INTERPOLATED = ("meter", "calc")
+RUN_INTERPOLATED = ("meter", "calc", "calc_loss")
+# Heat source of a run, the same values as the thermal mode (const.THERMAL_MODES):
+#   "meter"               - heat meter difference
+#   "meter_minus_defrost" - heat meter difference minus the defrost loss difference
+#   "calculated"          - self-calculated net heat difference
+RUN_HEAT_METER = "meter"
+RUN_HEAT_METER_MINUS_DEFROST = "meter_minus_defrost"
+RUN_HEAT_CALCULATED = "calculated"
 # Samples kept in memory to place late status changes in time. Not persisted.
 RUN_SAMPLE_WINDOW_S = 1200.0
 RUN_SAMPLE_MAX = 2000
@@ -945,13 +953,24 @@ class RunTracker:
             self.active = None
             self.discarded += 1
 
-    def stop(self, ts: float, iso: str, readings: dict[str, float | None]) -> dict[str, Any] | None:
+    def stop(
+        self,
+        ts: float,
+        iso: str,
+        readings: dict[str, float | None],
+        heat_source: str = RUN_HEAT_METER,
+    ) -> dict[str, Any] | None:
         """End the active run; return the stored run, or None if discarded.
 
+        ``heat_source`` selects the heat of the run (the thermal mode): the meter
+        difference, the meter difference minus the defrost loss, or the
+        self-calculated net heat. The meter difference is always stored as
+        ``meter_heat_kwh`` when it is known, for comparison.
+
         A run is discarded (never booked with a zero or missing value) when it is
-        shorter than the minimum, when the heat meter is missing at either end,
-        when a counter is known at only one end, or when the meter went backwards
-        (replaced or reset during the run).
+        shorter than the minimum, when a counter of the chosen source is missing
+        at either end, when a counter is known at only one end, or when the heat
+        is negative (e.g. the meter was replaced or reset during the run).
         """
         active, self.active = self.active, None
         if active is None:
@@ -967,21 +986,34 @@ class RunTracker:
                 return None
             return float(end) - float(begin)
 
+        # The meter does not matter for a calculated run: its absence must not
+        # discard a run whose heat comes from the calculation.
+        skip = {"meter"} if heat_source == RUN_HEAT_CALCULATED else set()
         one_sided = any(
-            (active.get(key) is None) != (readings.get(key) is None) for key in RUN_READINGS
+            (active.get(key) is None) != (readings.get(key) is None)
+            for key in RUN_READINGS if key not in skip
         )
-        heat = diff("meter")
+        meter = diff("meter")
+        calc = diff("calc")
+        if heat_source == RUN_HEAT_CALCULATED:
+            heat = calc
+        elif heat_source == RUN_HEAT_METER_MINUS_DEFROST:
+            loss = diff("calc_loss")
+            heat = None if meter is None or loss is None else meter - loss
+        else:
+            heat = meter
         if one_sided or heat is None or heat < 0:
             self.discarded += 1
             return None
-        calc = diff("calc")
         defrost_count = diff("defrost_count")
         defrost_s = diff("defrost_s")
         run: dict[str, Any] = {
             "start": active["start"],
             "end": iso,
             "duration_min": round(duration_s / 60.0, 1),
-            "heat_kwh": None if heat is None else round(heat, 3),
+            "heat_source": heat_source,
+            "heat_kwh": round(heat, 3),
+            "meter_heat_kwh": None if meter is None else round(meter, 3),
             "calc_heat_kwh": None if calc is None else round(calc, 3),
         }
         if defrost_count is not None:
