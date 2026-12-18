@@ -23,6 +23,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
     runtime = data.runtime
     result["loaded"] = True
     result["inputs"] = runtime.input_diagnostics()
+    result["meter_plausibility"] = runtime.meter_diagnostics()
     result["plausibility"] = runtime.calc_diagnostics() if runtime.calc_enabled else None
     result["state"] = runtime.snapshot()
     return result

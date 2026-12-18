@@ -49,10 +49,13 @@ STATUS_POWER_HIGH = "power_too_high"
 STATUS_COUNTER_DECREASE = "counter_decrease"
 STATUS_EXCESSIVE = "excessive_energy_delta"
 STATUS_CALC_MISMATCH = "calc_mismatch"
+STATUS_JUMP_UNCONFIRMED = "jump_not_confirmed"
 
 # --- Thresholds for the health assessment -----------------------------------
 MAX_INPUT_AGE_S = 600.0
 CONSECUTIVE_REJECT_ERROR = 20
+# Heat meter: rejected readings within 24 h from which the meter is a warning.
+METER_REJECTS_WARN_24H = 3
 METER_DEVIATION_WARN_PCT = 10.0
 METER_DEVIATION_MIN_KWH = 10.0
 DEFROST_SHARE_WARN_PCT = 25.0
@@ -224,6 +227,8 @@ class PlausibilityStats:
         self.last_rejected: dict[str, Any] = {}
         self.last_accepted_ts: float | None = None
         self.missing_by_hour: dict[int, int] = {}
+        # All rejects per calendar hour (bounded like missing_by_hour).
+        self.rejects_by_hour: dict[int, int] = {}
 
     def record_ok(self, ts: float) -> None:
         self.accepted += 1
@@ -234,6 +239,10 @@ class PlausibilityStats:
         self.rejected[reason] = self.rejected.get(reason, 0) + 1
         self.consecutive_rejects += 1
         self.last_rejected = {"reason": reason, "ts": ts, **(details or {})}
+        hour = int(ts // 3600)
+        self.rejects_by_hour[hour] = self.rejects_by_hour.get(hour, 0) + 1
+        for old in [h for h in self.rejects_by_hour if h < hour - 2 * MISSING_WINDOW_HOURS]:
+            del self.rejects_by_hour[old]
         if reason == STATUS_MISSING:
             hour = int(ts // 3600)
             self.missing_by_hour[hour] = self.missing_by_hour.get(hour, 0) + 1
@@ -245,6 +254,11 @@ class PlausibilityStats:
         """Missing-input rejects in the last ``hours`` hours (calendar hours)."""
         first = int(ts // 3600) - hours + 1
         return sum(count for hour, count in self.missing_by_hour.items() if hour >= first)
+
+    def rejects_in_window(self, ts: float, hours: int = MISSING_WINDOW_HOURS) -> int:
+        """Rejects of any reason in the last ``hours`` hours (calendar hours)."""
+        first = int(ts // 3600) - hours + 1
+        return sum(count for hour, count in self.rejects_by_hour.items() if hour >= first)
 
     @property
     def rejected_total(self) -> int:
@@ -258,6 +272,7 @@ class PlausibilityStats:
             "last_rejected": dict(self.last_rejected),
             "last_accepted_ts": self.last_accepted_ts,
             "missing_by_hour": {str(h): c for h, c in self.missing_by_hour.items()},
+            "rejects_by_hour": {str(h): c for h, c in self.rejects_by_hour.items()},
         }
 
     @classmethod
@@ -272,6 +287,9 @@ class PlausibilityStats:
         stats.last_accepted_ts = data.get("last_accepted_ts")
         stats.missing_by_hour = {
             int(h): int(c) for h, c in (data.get("missing_by_hour") or {}).items()
+        }
+        stats.rejects_by_hour = {
+            int(h): int(c) for h, c in (data.get("rejects_by_hour") or {}).items()
         }
         return stats
 
@@ -308,6 +326,43 @@ def assess_health(
         warnings.append(f"defrost_share_high:{defrost_share:.0f}%")
     if cop_gross_status in ("too_high", "too_low"):
         warnings.append(f"cop_{cop_gross_status}")
+    if error:
+        return "error", warnings
+    return ("warning" if warnings else "ok"), warnings
+
+
+def assess_meter_health(
+    *,
+    configured: bool,
+    unavailable: bool,
+    unit_mismatch: bool,
+    replacement_pending: bool,
+    consecutive_rejects: int,
+    rejects_24h: int,
+) -> tuple[str, list[str]]:
+    """Plausibility of the heat meter readings: inactive/ok/warning/error.
+
+    Judges only the meter itself (its readings as they arrive), independent of
+    the self-calculation. ``unavailable`` and ``replacement_pending`` are meant
+    to be passed once they outlast the grace time.
+    """
+    if not configured:
+        return "inactive", []
+    warnings: list[str] = []
+    error = False
+    if unavailable:
+        warnings.append("unavailable")
+        error = True
+    if unit_mismatch:
+        warnings.append("unit_mismatch")
+        error = True
+    if replacement_pending:
+        warnings.append("counter_replacement_pending")
+    if consecutive_rejects >= CONSECUTIVE_REJECT_ERROR:
+        warnings.append(f"consecutive_rejects:{consecutive_rejects}")
+        error = True
+    if rejects_24h >= METER_REJECTS_WARN_24H:
+        warnings.append(f"rejects_24h:{rejects_24h}")
     if error:
         return "error", warnings
     return ("warning" if warnings else "ok"), warnings
@@ -689,6 +744,11 @@ COUNTER_RESET_CONFIRM_S = 3600.0
 # A backward step smaller than this share of the baseline is meter flicker (a
 # heat meter alternating between two readings), not a replacement candidate.
 COUNTER_JITTER_REL = 0.001
+# An increment larger than the maximum power over this many hours is booked only
+# once the next reading confirms it (does not fall back). The allowance of the
+# spike filter grows with the time since the last accepted reading, so after a
+# long idle phase a spike would otherwise pass.
+METER_JUMP_CONFIRM_H = 0.25
 ELECTRICAL_TOLERANCE_KWH = 1.0
 
 
@@ -705,6 +765,8 @@ class CounterGuard:
     confirm_s: float = COUNTER_RESET_CONFIRM_S
     pending: dict[str, float] | None = None
     replaced: dict[str, float] | None = None
+    # A large increment waiting for the next reading: {"value", "since"}.
+    jump: dict[str, float] | None = None
 
     def on_lower(self, value: float, now_ts: float) -> bool:
         """Record a reading below the baseline; True once it is confirmed."""
@@ -738,7 +800,7 @@ class CounterGuard:
         return None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"pending": self.pending, "replaced": self.replaced}
+        return {"pending": self.pending, "replaced": self.replaced, "jump": self.jump}
 
     @classmethod
     def from_dict(cls, raw: Any) -> "CounterGuard":
@@ -748,6 +810,8 @@ class CounterGuard:
             replaced = raw.get("replaced")
             guard.pending = dict(pending) if isinstance(pending, dict) else None
             guard.replaced = dict(replaced) if isinstance(replaced, dict) else None
+            jump = raw.get("jump")
+            guard.jump = dict(jump) if isinstance(jump, dict) else None
         return guard
 
 

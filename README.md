@@ -2,7 +2,7 @@
 
 **English** | [Deutsch](README.de.md)
 
-**Current version: 0.4.1**
+**Current version: 0.4.2**
 
 Repository: https://github.com/vandecook/home-assistant-heat-pump-performance
 
@@ -261,12 +261,30 @@ step. Only if the counter stays lower for 1 hour is it treated as a replaced or
 reset meter: the baseline moves to the new value, the energy counted by the new
 meter in that hour is booked, a warning is logged and a repair issue is shown
 under **Settings > Repairs**. If the old counter level comes back in one step
-afterwards, the replacement is reverted. Short dropouts (`unavailable`) only turn
-`data_quality` to `invalid` after 5 minutes.
+afterwards, the replacement is reverted. A step back of less than 0.1 % of the last
+reading (a meter flickering between two readings) is rejected but is no replacement
+candidate. Short dropouts (`unavailable`) only turn `data_quality` to `invalid` after
+5 minutes.
+
+**Large steps of the heat meter.** The spike filter's allowance grows with the time
+since the last accepted reading. After a long idle phase a spike could therefore pass
+it. An increment above the maximum thermal power over 15 minutes (4.6 kWh with the
+defaults) is booked only when the next reading confirms it; if the next reading falls
+back, the step counts as a rejected spike (`jump_not_confirmed`). A real large step,
+e.g. after a dropout, is booked one reading later.
 
 **Diagnostic entities**
 
-- `…_plausibility`: state `inactive`, `ok`, `warning` or `error`. The attributes are a
+Meter and calculation are rated separately, so a broken heat meter is visible even
+while the calculation is fine, and the other way round.
+
+- `…_meter_plausibility` (*Plausibilität Wärmemengenzähler*): the heat meter readings
+  on their own. `error`: unavailable for more than 5 minutes, wrong unit or 20 rejected
+  readings in a row. `warning`: 3 or more rejected readings in 24 hours, or a meter
+  replacement pending for more than 5 minutes. Attributes: `warnings`, `rejects_24h`,
+  `consecutive_rejects`, `last_rejected_reason`, `jump_pending` (a large step waits
+  for confirmation).
+- `…_plausibility` (*Plausibilität Berechnung*): the self-calculation. State `inactive`, `ok`, `warning` or `error`. The attributes are a
   short summary: `warnings` (affect the numbers), `info` (notes), `impact_kwh` (energy
   effect per finding), `mismatch_pct_30d` and `missing_inputs_24h`. Kept small on purpose,
   so the recorder and InfluxDB do not grow. The full details (counters per reason,
@@ -277,7 +295,7 @@ afterwards, the replacement is reverted. Short dropouts (`unavailable`) only tur
   `calculation` block with effective thermal energy, calculated heat and defrost
   loss per period.
 
-The attributes of these two entities change with every sample and are therefore
+The attributes of these entities change with every sample and are therefore
 not written to the Recorder database (they are still visible in the UI). For a
 complete dump use **Settings > Devices & services > Heat Pump Performance > ⋮ >
 Download diagnostics**: configuration, inputs, plausibility and the stored state
@@ -307,7 +325,7 @@ existing entity ID after a rename; the `unique_id` is based on the config entry)
 | `…_heat_last_run` | heat of the last compressor run, recent runs in the attribute `runs` (since 0.4.0, with heating/hot water active or "Compressor running") |
 | `…_cop_reference` | manufacturer COP at the current outdoor temperature (valid for 35 °C flow) |
 | `…_spike_count` | rejected heat meter spikes; attributes also show rejected electrical readings and confirmed counter replacements |
-| `…_plausibility`, `…_input_diagnostics` | diagnostics (see above) |
+| `…_meter_plausibility`, `…_plausibility`, `…_input_diagnostics` | diagnostics (see above) |
 
 The `_daily` and `_yearly` energy sensors use `state_class: total` with
 `last_reset` at the start of the period, so the long-term statistics and the

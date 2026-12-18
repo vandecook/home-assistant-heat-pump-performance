@@ -27,6 +27,9 @@ from .calc import (
     COUNTER_DECREASE_TOLERANCE_KWH,
     COUNTER_JITTER_REL,
     ELECTRICAL_TOLERANCE_KWH,
+    METER_JUMP_CONFIRM_H,
+    STATUS_JUMP_UNCONFIRMED,
+    assess_meter_health,
     MAX_INPUT_AGE_S,
     STATUS_COUNTER_DECREASE,
     CounterGuard,
@@ -533,6 +536,17 @@ class HeatPumpPerformanceRuntime:
         previous = self.state.last_values.get(entity_id)
         guard = self._guard(role)
 
+        jump = guard.jump
+        if jump is not None and value_kwh < jump["value"] - COUNTER_DECREASE_TOLERANCE_KWH:
+            # The held jump fell back: it was a spike. Count it, keep the baseline.
+            guard.jump = None
+            if previous is not None:
+                self._record_rejected(
+                    role, jump["value"], previous, jump["value"] - previous,
+                    self._jump_limit(role), STATUS_JUMP_UNCONFIRMED, now,
+                )
+            jump = None
+
         if previous is not None and value_kwh < previous - COUNTER_DECREASE_TOLERANCE_KWH:
             # Glitch or counter replacement: never rebase on the first lower
             # reading (see CounterGuard).
@@ -542,7 +556,10 @@ class HeatPumpPerformanceRuntime:
                 # grace period in _refresh_quality, not an immediate verdict.
                 if guard.on_lower(value_kwh, now.timestamp()):
                     self._confirm_counter_replacement(entity_id, role, value_kwh, previous, now)
-            # else: meter flicker below the jitter threshold, not a candidate.
+            else:
+                # Flicker just below the baseline: the meter is back at its old
+                # level, so an earlier lower reading was a glitch, not a swap.
+                guard.clear_pending()
             self._refresh_quality()
             self._schedule_save()
             self._notify()
@@ -566,6 +583,15 @@ class HeatPumpPerformanceRuntime:
                     self._schedule_save()
                     self._notify()
                     return
+                if jump is None and change > self._jump_limit(role):
+                    # Plausible by time, but large: book it only once the next
+                    # reading confirms it (a spike falls back, a real step stays).
+                    guard.jump = {"value": value_kwh, "since": now.timestamp()}
+                    self._refresh_quality()
+                    self._schedule_save()
+                    self._notify()
+                    return
+                guard.jump = None
                 if role == "thermal_energy":
                     self.state.increment_stats.record_ok(now.timestamp())
         self.state.last_values[entity_id] = value_kwh
@@ -767,6 +793,20 @@ class HeatPumpPerformanceRuntime:
         except (TypeError, ValueError):
             return 0.0
 
+    def _jump_limit(self, role: str) -> float:
+        """Increment above which a heat meter step waits for confirmation.
+
+        Only the heat meter: its allowance grows during long idle phases, and
+        the cross-check against the calculation is off exactly when the meter's
+        device also breaks the flow/temperature inputs.
+        """
+        if role != "thermal_energy":
+            return float("inf")
+        power = float(self.data.get(CONF_MAX_THERMAL_POWER, 12.0))
+        factor = float(self.data.get(CONF_THERMAL_SAFETY_FACTOR, 1.2))
+        resolution = float(self.data.get(CONF_THERMAL_RESOLUTION, 1.0))
+        return power * factor * METER_JUMP_CONFIRM_H + resolution
+
     def _check_increment(self, role: str, change: float, elapsed_hours: float, now: datetime) -> tuple[str, float]:
         """Plausibility of a positive counter increment for any energy input."""
         factor = float(self.data.get(CONF_THERMAL_SAFETY_FACTOR, 1.2))
@@ -885,7 +925,8 @@ class HeatPumpPerformanceRuntime:
             if previous is None or value is None:
                 continue
             value_kwh = _energy_to_kwh(value, self.data.get(_ENERGY_ROLE_UNIT_KEYS[role], "kWh"))
-            if value_kwh < previous - COUNTER_DECREASE_TOLERANCE_KWH:
+            if value_kwh < previous * (1 - COUNTER_JITTER_REL):
+                # Only a clear step back is a replacement; flicker is not.
                 self._confirm_counter_replacement(entity_id, role, value_kwh, previous, now)
             else:
                 guard.clear_pending()
@@ -1303,6 +1344,32 @@ class HeatPumpPerformanceRuntime:
             },
             "cop_gross_status": cop_state,
             "reference_cop": self.reference_cop(),
+        }
+
+    def meter_diagnostics(self) -> dict[str, Any]:
+        """Plausibility of the heat meter readings, independent of the calculation."""
+        now_ts = dt_util.now().timestamp()
+        entity_id = self.data.get(CONF_THERMAL_ENERGY)
+        stats = self.state.increment_stats
+        guard = self._guards.get("thermal_energy")
+        pending = guard.pending if guard is not None else None
+        since = self._unavailable_since.get(entity_id) if entity_id else None
+        rejects_24h = stats.rejects_in_window(now_ts)
+        health, warnings = assess_meter_health(
+            configured=bool(entity_id),
+            unavailable=since is not None and now_ts - since >= QUALITY_GRACE_S,
+            unit_mismatch="thermal_energy" in self.state.unit_mismatch,
+            replacement_pending=pending is not None and now_ts - pending["since"] >= QUALITY_GRACE_S,
+            consecutive_rejects=stats.consecutive_rejects,
+            rejects_24h=rejects_24h,
+        )
+        return {
+            "health": health,
+            "warnings": warnings,
+            "rejects_24h": rejects_24h,
+            "consecutive_rejects": stats.consecutive_rejects,
+            "last_rejected_reason": stats.last_rejected.get("reason"),
+            "jump_pending": guard is not None and guard.jump is not None,
         }
 
     def calc_summary(self) -> dict[str, Any]:
