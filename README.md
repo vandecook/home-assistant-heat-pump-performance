@@ -284,7 +284,9 @@ while the calculation is fine, and the other way round.
   replacement pending for more than 5 minutes. Attributes: `warnings`, `rejects_24h`,
   `consecutive_rejects`, `last_rejected_reason`, `jump_pending` (a large step waits
   for confirmation).
-- `…_plausibility` (*Plausibilität Berechnung*): the self-calculation. State `inactive`, `ok`, `warning` or `error`. The attributes are a
+- `…_plausibility` (*Plausibilität Berechnung*): the self-calculation. Warns when more
+  than 10 % of its evaluations in the last 24 h were rejected (at least 100 needed);
+  the attribute `reject_pct_24h` shows the share. State `inactive`, `ok`, `warning` or `error`. The attributes are a
   short summary: `warnings` (affect the numbers), `info` (notes), `impact_kwh` (energy
   effect per finding), `mismatch_pct_30d` and `missing_inputs_24h`. Kept small on purpose,
   so the recorder and InfluxDB do not grow. The full details (counters per reason,

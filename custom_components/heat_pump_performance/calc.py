@@ -56,6 +56,10 @@ MAX_INPUT_AGE_S = 600.0
 CONSECUTIVE_REJECT_ERROR = 20
 # Heat meter: rejected readings within 24 h from which the meter is a warning.
 METER_REJECTS_WARN_24H = 3
+# Self-calculation: share of rejected evaluations within 24 h, from which it warns,
+# and the number of evaluations needed before the share counts at all.
+SAMPLE_REJECT_WARN_PCT = 10.0
+SAMPLE_REJECT_MIN_SAMPLES = 100
 METER_DEVIATION_WARN_PCT = 10.0
 METER_DEVIATION_MIN_KWH = 10.0
 DEFROST_SHARE_WARN_PCT = 25.0
@@ -229,11 +233,17 @@ class PlausibilityStats:
         self.missing_by_hour: dict[int, int] = {}
         # All rejects per calendar hour (bounded like missing_by_hour).
         self.rejects_by_hour: dict[int, int] = {}
+        # Accepted samples per calendar hour, for the reject share of 24 h.
+        self.accepted_by_hour: dict[int, int] = {}
 
     def record_ok(self, ts: float) -> None:
         self.accepted += 1
         self.consecutive_rejects = 0
         self.last_accepted_ts = ts
+        hour = int(ts // 3600)
+        self.accepted_by_hour[hour] = self.accepted_by_hour.get(hour, 0) + 1
+        for old in [h for h in self.accepted_by_hour if h < hour - 2 * MISSING_WINDOW_HOURS]:
+            del self.accepted_by_hour[old]
 
     def record_reject(self, ts: float, reason: str, details: dict[str, Any] | None = None) -> None:
         self.rejected[reason] = self.rejected.get(reason, 0) + 1
@@ -260,6 +270,11 @@ class PlausibilityStats:
         first = int(ts // 3600) - hours + 1
         return sum(count for hour, count in self.rejects_by_hour.items() if hour >= first)
 
+    def accepted_in_window(self, ts: float, hours: int = MISSING_WINDOW_HOURS) -> int:
+        """Accepted samples in the last ``hours`` hours (calendar hours)."""
+        first = int(ts // 3600) - hours + 1
+        return sum(count for hour, count in self.accepted_by_hour.items() if hour >= first)
+
     @property
     def rejected_total(self) -> int:
         return sum(self.rejected.values())
@@ -273,6 +288,7 @@ class PlausibilityStats:
             "last_accepted_ts": self.last_accepted_ts,
             "missing_by_hour": {str(h): c for h, c in self.missing_by_hour.items()},
             "rejects_by_hour": {str(h): c for h, c in self.rejects_by_hour.items()},
+            "accepted_by_hour": {str(h): c for h, c in self.accepted_by_hour.items()},
         }
 
     @classmethod
@@ -291,6 +307,9 @@ class PlausibilityStats:
         stats.rejects_by_hour = {
             int(h): int(c) for h, c in (data.get("rejects_by_hour") or {}).items()
         }
+        stats.accepted_by_hour = {
+            int(h): int(c) for h, c in (data.get("accepted_by_hour") or {}).items()
+        }
         return stats
 
 
@@ -302,11 +321,13 @@ def assess_health(
     meter_deviation: float | None,
     defrost_share: float | None,
     cop_gross_status: str | None,
+    sample_reject_pct: float | None = None,
 ) -> tuple[str, list[str]]:
     """Derive ``(state, warnings)`` with state in inactive/ok/warning/error.
 
     Only findings that change the booked energy or its reliability are warnings.
     The defrost flag cross-check is informational and reported separately.
+    ``sample_reject_pct`` is the share of rejected evaluations in the last 24 h.
     """
     if not configured:
         return "inactive", []
@@ -326,6 +347,8 @@ def assess_health(
         warnings.append(f"defrost_share_high:{defrost_share:.0f}%")
     if cop_gross_status in ("too_high", "too_low"):
         warnings.append(f"cop_{cop_gross_status}")
+    if sample_reject_pct is not None and sample_reject_pct > SAMPLE_REJECT_WARN_PCT:
+        warnings.append(f"sample_rejects_24h:{sample_reject_pct:.0f}%")
     if error:
         return "error", warnings
     return ("warning" if warnings else "ok"), warnings

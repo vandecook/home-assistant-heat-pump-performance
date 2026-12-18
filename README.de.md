@@ -295,7 +295,9 @@ Wärmemengenzähler sichtbar, auch wenn die Berechnung in Ordnung ist, und umgek
   in 24 Stunden oder ein Zählertausch, der länger als 5 Minuten ansteht. Attribute:
   `warnings`, `rejects_24h`, `consecutive_rejects`, `last_rejected_reason`,
   `jump_pending` (ein großer Schritt wartet auf Bestätigung).
-- `…_plausibility` (*Plausibilität Berechnung*): die eigene Berechnung. Zustand `inactive`, `ok`, `warning` oder `error`. Die Attribute sind
+- `…_plausibility` (*Plausibilität Berechnung*): die eigene Berechnung. Warnt, wenn
+  mehr als 10 % ihrer Auswertungen in den letzten 24 Stunden verworfen wurden (mindestens
+  100 nötig); das Attribut `reject_pct_24h` zeigt den Anteil. Zustand `inactive`, `ok`, `warning` oder `error`. Die Attribute sind
   eine kurze Zusammenfassung: `warnings` (betreffen die Zahlen), `info` (Hinweise),
   `impact_kwh` (Energieeffekt je Befund), `mismatch_pct_30d` und `missing_inputs_24h`.
   Bewusst klein gehalten, damit Recorder und InfluxDB nicht anwachsen. Alle Details

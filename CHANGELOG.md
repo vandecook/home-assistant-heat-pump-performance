@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+**Changed**
+
+- `…_plausibility` (*Plausibilität Berechnung*) also warns when more than 10 % of the
+  self-calculation's evaluations in the last 24 h were rejected (flow, supply or return
+  out of range, missing or stale inputs). It needs at least 100 evaluations in 24 h.
+  Before, only 20 rejects in a row raised a finding, so an input that was
+  often but not always wrong went unnoticed. Its attributes gain `reject_pct_24h`.
+
 ## 0.4.2
 
 **New**

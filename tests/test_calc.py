@@ -539,3 +539,24 @@ def test_counter_guard_jump_survives_restart():
     guard = calc.CounterGuard()
     guard.jump = {"value": 136.0, "since": 5.0}
     assert calc.CounterGuard.from_dict(guard.to_dict()).jump == guard.jump
+
+
+def test_assess_health_warns_on_sample_reject_share():
+    kw = dict(configured=True, consecutive_rejects=0, input_issues={},
+              meter_deviation=None, defrost_share=None, cop_gross_status=None)
+    assert calc.assess_health(**kw) == ("ok", [])
+    assert calc.assess_health(**kw, sample_reject_pct=5.0) == ("ok", [])
+    assert calc.assess_health(**kw, sample_reject_pct=15.0) == (
+        "warning", ["sample_rejects_24h:15%"])
+
+
+def test_accepted_and_rejected_windows_roundtrip():
+    stats = calc.PlausibilityStats()
+    for _ in range(3):
+        stats.record_ok(100 * 3600 + 10)
+    stats.record_reject(100 * 3600 + 20, "temp_out_of_range")
+    stats.record_ok(70 * 3600)  # older than 24 h
+    assert stats.accepted_in_window(100 * 3600 + 30) == 3
+    assert stats.rejects_in_window(100 * 3600 + 30) == 1
+    copy = calc.PlausibilityStats.from_dict(stats.to_dict())
+    assert copy.accepted_in_window(100 * 3600 + 30) == 3
