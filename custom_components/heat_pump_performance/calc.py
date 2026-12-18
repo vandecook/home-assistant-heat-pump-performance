@@ -56,6 +56,10 @@ MAX_INPUT_AGE_S = 600.0
 CONSECUTIVE_REJECT_ERROR = 20
 # Heat meter: rejected readings within 24 h from which the meter is a warning.
 METER_REJECTS_WARN_24H = 3
+# Self-calculation: share of rejected evaluations within 24 h, from which it warns,
+# and the number of evaluations needed before the share counts at all.
+SAMPLE_REJECT_WARN_PCT = 10.0
+SAMPLE_REJECT_MIN_SAMPLES = 100
 METER_DEVIATION_WARN_PCT = 10.0
 METER_DEVIATION_MIN_KWH = 10.0
 DEFROST_SHARE_WARN_PCT = 25.0
@@ -229,11 +233,17 @@ class PlausibilityStats:
         self.missing_by_hour: dict[int, int] = {}
         # All rejects per calendar hour (bounded like missing_by_hour).
         self.rejects_by_hour: dict[int, int] = {}
+        # Accepted samples per calendar hour, for the reject share of 24 h.
+        self.accepted_by_hour: dict[int, int] = {}
 
     def record_ok(self, ts: float) -> None:
         self.accepted += 1
         self.consecutive_rejects = 0
         self.last_accepted_ts = ts
+        hour = int(ts // 3600)
+        self.accepted_by_hour[hour] = self.accepted_by_hour.get(hour, 0) + 1
+        for old in [h for h in self.accepted_by_hour if h < hour - 2 * MISSING_WINDOW_HOURS]:
+            del self.accepted_by_hour[old]
 
     def record_reject(self, ts: float, reason: str, details: dict[str, Any] | None = None) -> None:
         self.rejected[reason] = self.rejected.get(reason, 0) + 1
@@ -260,6 +270,11 @@ class PlausibilityStats:
         first = int(ts // 3600) - hours + 1
         return sum(count for hour, count in self.rejects_by_hour.items() if hour >= first)
 
+    def accepted_in_window(self, ts: float, hours: int = MISSING_WINDOW_HOURS) -> int:
+        """Accepted samples in the last ``hours`` hours (calendar hours)."""
+        first = int(ts // 3600) - hours + 1
+        return sum(count for hour, count in self.accepted_by_hour.items() if hour >= first)
+
     @property
     def rejected_total(self) -> int:
         return sum(self.rejected.values())
@@ -273,6 +288,7 @@ class PlausibilityStats:
             "last_accepted_ts": self.last_accepted_ts,
             "missing_by_hour": {str(h): c for h, c in self.missing_by_hour.items()},
             "rejects_by_hour": {str(h): c for h, c in self.rejects_by_hour.items()},
+            "accepted_by_hour": {str(h): c for h, c in self.accepted_by_hour.items()},
         }
 
     @classmethod
@@ -291,6 +307,9 @@ class PlausibilityStats:
         stats.rejects_by_hour = {
             int(h): int(c) for h, c in (data.get("rejects_by_hour") or {}).items()
         }
+        stats.accepted_by_hour = {
+            int(h): int(c) for h, c in (data.get("accepted_by_hour") or {}).items()
+        }
         return stats
 
 
@@ -302,11 +321,13 @@ def assess_health(
     meter_deviation: float | None,
     defrost_share: float | None,
     cop_gross_status: str | None,
+    sample_reject_pct: float | None = None,
 ) -> tuple[str, list[str]]:
     """Derive ``(state, warnings)`` with state in inactive/ok/warning/error.
 
     Only findings that change the booked energy or its reliability are warnings.
     The defrost flag cross-check is informational and reported separately.
+    ``sample_reject_pct`` is the share of rejected evaluations in the last 24 h.
     """
     if not configured:
         return "inactive", []
@@ -326,6 +347,8 @@ def assess_health(
         warnings.append(f"defrost_share_high:{defrost_share:.0f}%")
     if cop_gross_status in ("too_high", "too_low"):
         warnings.append(f"cop_{cop_gross_status}")
+    if sample_reject_pct is not None and sample_reject_pct > SAMPLE_REJECT_WARN_PCT:
+        warnings.append(f"sample_rejects_24h:{sample_reject_pct:.0f}%")
     if error:
         return "error", warnings
     return ("warning" if warnings else "ok"), warnings
@@ -818,12 +841,20 @@ class CounterGuard:
 # --- Heat per compressor run ------------------------------------------------
 # Readings taken at the start and end of a run. ``meter`` is the accepted heat
 # meter reading (kWh), ``calc`` the cumulative self-calculated net heat (heat
-# minus defrost loss, kWh), ``defrost_count``/``defrost_s`` the cumulative
-# defrost counters. Any of them may be None when not available.
-RUN_READINGS = ("meter", "calc", "defrost_count", "defrost_s")
+# minus defrost loss, kWh), ``calc_loss`` the cumulative self-calculated defrost
+# loss (kWh), ``defrost_count``/``defrost_s`` the cumulative defrost counters.
+# Any of them may be None when not available.
+RUN_READINGS = ("meter", "calc", "calc_loss", "defrost_count", "defrost_s")
 # Counters that grow steadily: between two samples they are interpolated to the
 # event time. The defrost counters only change in steps and keep the last value.
-RUN_INTERPOLATED = ("meter", "calc")
+RUN_INTERPOLATED = ("meter", "calc", "calc_loss")
+# Heat source of a run, the same values as the thermal mode (const.THERMAL_MODES):
+#   "meter"               - heat meter difference
+#   "meter_minus_defrost" - heat meter difference minus the defrost loss difference
+#   "calculated"          - self-calculated net heat difference
+RUN_HEAT_METER = "meter"
+RUN_HEAT_METER_MINUS_DEFROST = "meter_minus_defrost"
+RUN_HEAT_CALCULATED = "calculated"
 # Samples kept in memory to place late status changes in time. Not persisted.
 RUN_SAMPLE_WINDOW_S = 1200.0
 RUN_SAMPLE_MAX = 2000
@@ -922,13 +953,24 @@ class RunTracker:
             self.active = None
             self.discarded += 1
 
-    def stop(self, ts: float, iso: str, readings: dict[str, float | None]) -> dict[str, Any] | None:
+    def stop(
+        self,
+        ts: float,
+        iso: str,
+        readings: dict[str, float | None],
+        heat_source: str = RUN_HEAT_METER,
+    ) -> dict[str, Any] | None:
         """End the active run; return the stored run, or None if discarded.
 
+        ``heat_source`` selects the heat of the run (the thermal mode): the meter
+        difference, the meter difference minus the defrost loss, or the
+        self-calculated net heat. The meter difference is always stored as
+        ``meter_heat_kwh`` when it is known, for comparison.
+
         A run is discarded (never booked with a zero or missing value) when it is
-        shorter than the minimum, when the heat meter is missing at either end,
-        when a counter is known at only one end, or when the meter went backwards
-        (replaced or reset during the run).
+        shorter than the minimum, when a counter of the chosen source is missing
+        at either end, when a counter is known at only one end, or when the heat
+        is negative (e.g. the meter was replaced or reset during the run).
         """
         active, self.active = self.active, None
         if active is None:
@@ -944,21 +986,34 @@ class RunTracker:
                 return None
             return float(end) - float(begin)
 
+        # The meter does not matter for a calculated run: its absence must not
+        # discard a run whose heat comes from the calculation.
+        skip = {"meter"} if heat_source == RUN_HEAT_CALCULATED else set()
         one_sided = any(
-            (active.get(key) is None) != (readings.get(key) is None) for key in RUN_READINGS
+            (active.get(key) is None) != (readings.get(key) is None)
+            for key in RUN_READINGS if key not in skip
         )
-        heat = diff("meter")
+        meter = diff("meter")
+        calc = diff("calc")
+        if heat_source == RUN_HEAT_CALCULATED:
+            heat = calc
+        elif heat_source == RUN_HEAT_METER_MINUS_DEFROST:
+            loss = diff("calc_loss")
+            heat = None if meter is None or loss is None else meter - loss
+        else:
+            heat = meter
         if one_sided or heat is None or heat < 0:
             self.discarded += 1
             return None
-        calc = diff("calc")
         defrost_count = diff("defrost_count")
         defrost_s = diff("defrost_s")
         run: dict[str, Any] = {
             "start": active["start"],
             "end": iso,
             "duration_min": round(duration_s / 60.0, 1),
-            "heat_kwh": None if heat is None else round(heat, 3),
+            "heat_source": heat_source,
+            "heat_kwh": round(heat, 3),
+            "meter_heat_kwh": None if meter is None else round(meter, 3),
             "calc_heat_kwh": None if calc is None else round(calc, 3),
         }
         if defrost_count is not None:

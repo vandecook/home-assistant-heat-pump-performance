@@ -457,6 +457,32 @@ def test_run_tracker_roundtrip():
     assert t2.runs == [] and t2.active is None
 
 
+def test_run_heat_source_calculated_uses_net_calculation():
+    """Calculated mode books the net calculation; the meter may be missing."""
+    t = calc.RunTracker(min_duration_s=0)
+    t.start(0, "s", {"meter": None, "calc": 1.0, "calc_loss": 0.2})
+    run = t.stop(600, "e", {"meter": None, "calc": 2.5, "calc_loss": 0.5},
+                 calc.RUN_HEAT_CALCULATED)
+    assert run["heat_kwh"] == 1.5 and run["heat_source"] == "calculated"
+    assert run["meter_heat_kwh"] is None and run["calc_heat_kwh"] == 1.5
+
+
+def test_run_heat_source_meter_minus_defrost_subtracts_loss():
+    t = calc.RunTracker(min_duration_s=0)
+    t.start(0, "s", {"meter": 10.0, "calc": 4.0, "calc_loss": 1.0})
+    run = t.stop(600, "e", {"meter": 13.0, "calc": 7.0, "calc_loss": 1.5},
+                 calc.RUN_HEAT_METER_MINUS_DEFROST)
+    assert run["heat_kwh"] == 2.5 and run["meter_heat_kwh"] == 3.0
+
+
+def test_run_heat_source_calculated_discards_without_calculation():
+    t = calc.RunTracker(min_duration_s=0)
+    t.start(0, "s", {"meter": 1.0, "calc": None})
+    assert t.stop(600, "e", {"meter": 2.0, "calc": None},
+                  calc.RUN_HEAT_CALCULATED) is None
+    assert t.runs == [] and t.discarded == 1
+
+
 def test_run_reading_at_interpolates_between_samples():
     t = calc.RunTracker(min_duration_s=0)
     t.record_sample(100, {"meter": 10.0, "calc": 1.0}, counter_update=True)
@@ -539,3 +565,24 @@ def test_counter_guard_jump_survives_restart():
     guard = calc.CounterGuard()
     guard.jump = {"value": 136.0, "since": 5.0}
     assert calc.CounterGuard.from_dict(guard.to_dict()).jump == guard.jump
+
+
+def test_assess_health_warns_on_sample_reject_share():
+    kw = dict(configured=True, consecutive_rejects=0, input_issues={},
+              meter_deviation=None, defrost_share=None, cop_gross_status=None)
+    assert calc.assess_health(**kw) == ("ok", [])
+    assert calc.assess_health(**kw, sample_reject_pct=5.0) == ("ok", [])
+    assert calc.assess_health(**kw, sample_reject_pct=15.0) == (
+        "warning", ["sample_rejects_24h:15%"])
+
+
+def test_accepted_and_rejected_windows_roundtrip():
+    stats = calc.PlausibilityStats()
+    for _ in range(3):
+        stats.record_ok(100 * 3600 + 10)
+    stats.record_reject(100 * 3600 + 20, "temp_out_of_range")
+    stats.record_ok(70 * 3600)  # older than 24 h
+    assert stats.accepted_in_window(100 * 3600 + 30) == 3
+    assert stats.rejects_in_window(100 * 3600 + 30) == 1
+    copy = calc.PlausibilityStats.from_dict(stats.to_dict())
+    assert copy.accepted_in_window(100 * 3600 + 30) == 3

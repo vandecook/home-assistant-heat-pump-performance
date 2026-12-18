@@ -219,8 +219,8 @@ Lauf; Arbeitszahlen, Summen und Tageswerte hängen nicht davon ab.
   laufender Lauf wird verworfen, weil Anfang und Ende nicht zusammen geprüft
   werden können.
 
-Sensor `…_heat_last_run` („Wärme letzter Lauf“, kWh) mit den Attributen `start`,
-`end`, `duration_min`, `calc_heat_kwh`, `defrost_count`, `defrost_min`,
+Sensor `…_heat_last_run` („Wärme letzter Lauf“, kWh; Quelle wie der Wärmemengen-Modus: Zähler, Zähler minus Abtau oder berechnet) mit den Attributen `start`,
+`end`, `duration_min`, `heat_source`, `meter_heat_kwh`, `calc_heat_kwh`, `defrost_count`, `defrost_min`,
 `compressor_running`, `run_source`, `current_run_start`, `discarded_runs` und `runs`: die
 letzten Läufe (neuester zuerst), je mit `start`, `end`, `duration_min`,
 `heat_kwh`, `calc_heat_kwh` und, falls vorhanden, `defrost_count`/`defrost_min`.
@@ -295,7 +295,9 @@ Wärmemengenzähler sichtbar, auch wenn die Berechnung in Ordnung ist, und umgek
   in 24 Stunden oder ein Zählertausch, der länger als 5 Minuten ansteht. Attribute:
   `warnings`, `rejects_24h`, `consecutive_rejects`, `last_rejected_reason`,
   `jump_pending` (ein großer Schritt wartet auf Bestätigung).
-- `…_plausibility` (*Plausibilität Berechnung*): die eigene Berechnung. Zustand `inactive`, `ok`, `warning` oder `error`. Die Attribute sind
+- `…_plausibility` (*Plausibilität Berechnung*): die eigene Berechnung. Warnt, wenn
+  mehr als 10 % ihrer Auswertungen in den letzten 24 Stunden verworfen wurden (mindestens
+  100 nötig); das Attribut `reject_pct_24h` zeigt den Anteil. Zustand `inactive`, `ok`, `warning` oder `error`. Die Attribute sind
   eine kurze Zusammenfassung: `warnings` (betreffen die Zahlen), `info` (Hinweise),
   `impact_kwh` (Energieeffekt je Befund), `mismatch_pct_30d` und `missing_inputs_24h`.
   Bewusst klein gehalten, damit Recorder und InfluxDB nicht anwachsen. Alle Details

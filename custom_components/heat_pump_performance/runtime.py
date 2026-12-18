@@ -24,6 +24,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .calc import (
+    SAMPLE_REJECT_MIN_SAMPLES,
     COUNTER_DECREASE_TOLERANCE_KWH,
     COUNTER_JITTER_REL,
     ELECTRICAL_TOLERANCE_KWH,
@@ -669,6 +670,7 @@ class HeatPumpPerformanceRuntime:
             "meter": self.state.last_values.get(self.data[CONF_THERMAL_ENERGY]),
             # Net heat: defrost losses during the run stay included.
             "calc": lifetime.calc_heat - lifetime.calc_loss if self.calc_enabled else None,
+            "calc_loss": lifetime.calc_loss if self.calc_enabled else None,
             "defrost_count": float(self.defrost_count) if has_defrost else None,
             "defrost_s": self.defrost_duration_s if has_defrost else None,
         }
@@ -727,7 +729,7 @@ class HeatPumpPerformanceRuntime:
         if self._run_stop_deadline_unsub is not None:
             self._run_stop_deadline_unsub()
             self._run_stop_deadline_unsub = None
-        self.runs.stop(ts, iso, readings)
+        self.runs.stop(ts, iso, readings, self.thermal_mode)
         self._schedule_save()
         self._notify()
 
@@ -1277,13 +1279,22 @@ class HeatPumpPerformanceRuntime:
         deviation = meter_deviation_pct(self.state.cmp_meter_kwh, self.state.cmp_calc_kwh) if enabled else None
         share = defrost_share_pct(life.calc_heat, life.calc_loss) if enabled else None
         cop_state = cop_status(life.eff, life.electrical)
+        samples = self.state.sample_stats
+        rejects_24h = samples.rejects_in_window(now_ts)
+        accepted_24h = samples.accepted_in_window(now_ts)
+        evaluations_24h = rejects_24h + accepted_24h
+        reject_pct = (
+            rejects_24h / evaluations_24h * 100.0
+            if evaluations_24h >= SAMPLE_REJECT_MIN_SAMPLES else None
+        )
         health, warnings = assess_health(
             configured=enabled,
-            consecutive_rejects=self.state.sample_stats.consecutive_rejects,
+            consecutive_rejects=samples.consecutive_rejects,
             input_issues=issues,
             meter_deviation=deviation,
             defrost_share=share,
             cop_gross_status=cop_state if cop_state != "insufficient_data" else None,
+            sample_reject_pct=reject_pct,
         )
         has_flag = bool(self.data.get(CONF_DEFROST_ACTIVE))
         info = self._defrost_flag.info_notes(now_ts) if has_flag else []
@@ -1313,6 +1324,9 @@ class HeatPumpPerformanceRuntime:
             "samples": {
                 **self.state.sample_stats.to_dict(),
                 "missing_inputs_24h": self.state.sample_stats.missing_in_window(now_ts),
+                "rejects_24h": rejects_24h,
+                "accepted_24h": accepted_24h,
+                "reject_pct_24h": None if reject_pct is None else round(reject_pct, 1),
             },
             "meter_increments": self.state.increment_stats.to_dict(),
             "defrost": {
@@ -1392,6 +1406,7 @@ class HeatPumpPerformanceRuntime:
             },
             "mismatch_pct_30d": None if mismatch is None else round(mismatch),
             "missing_inputs_24h": diag["samples"]["missing_inputs_24h"],
+            "reject_pct_24h": diag["samples"]["reject_pct_24h"],
         }
 
     def reference_cop(self) -> float | None:

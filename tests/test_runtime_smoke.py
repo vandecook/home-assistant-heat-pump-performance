@@ -381,6 +381,7 @@ def test_entity_summary_is_small_and_rounded(rt_module):
         "impact_kwh",
         "mismatch_pct_30d",
         "missing_inputs_24h",
+        "reject_pct_24h",
     }
     # Recorder / InfluxDB: the attribute payload stays small.
     assert len(json.dumps(summary)) < 1000

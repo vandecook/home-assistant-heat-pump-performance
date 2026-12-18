@@ -284,7 +284,9 @@ while the calculation is fine, and the other way round.
   replacement pending for more than 5 minutes. Attributes: `warnings`, `rejects_24h`,
   `consecutive_rejects`, `last_rejected_reason`, `jump_pending` (a large step waits
   for confirmation).
-- `…_plausibility` (*Plausibilität Berechnung*): the self-calculation. State `inactive`, `ok`, `warning` or `error`. The attributes are a
+- `…_plausibility` (*Plausibilität Berechnung*): the self-calculation. Warns when more
+  than 10 % of its evaluations in the last 24 h were rejected (at least 100 needed);
+  the attribute `reject_pct_24h` shows the share. State `inactive`, `ok`, `warning` or `error`. The attributes are a
   short summary: `warnings` (affect the numbers), `info` (notes), `impact_kwh` (energy
   effect per finding), `mismatch_pct_30d` and `missing_inputs_24h`. Kept small on purpose,
   so the recorder and InfluxDB do not grow. The full details (counters per reason,
@@ -322,7 +324,7 @@ existing entity ID after a rename; the `unique_id` is based on the config entry)
 | `…_meter_deviation` | heat meter vs. calculation in %, over the windows in which both were booked for the same time span (needs ≥ 10 kWh) |
 | `…_meter_deviation_daily` | today's heat meter energy vs. today's calculated heat in % (needs ≥ 10 kWh) |
 | `…_defrost_energy`, `…_defrost_count` | calculated defrost loss and detected cycles |
-| `…_heat_last_run` | heat of the last compressor run, recent runs in the attribute `runs` (since 0.4.0, with heating/hot water active or "Compressor running") |
+| `…_heat_last_run` | heat of the last compressor run, source as set by the thermal mode (meter, meter minus defrost, or calculated), recent runs in the attribute `runs` (since 0.4.0, with heating/hot water active or "Compressor running") |
 | `…_cop_reference` | manufacturer COP at the current outdoor temperature (valid for 35 °C flow) |
 | `…_spike_count` | rejected heat meter spikes; attributes also show rejected electrical readings and confirmed counter replacements |
 | `…_meter_plausibility`, `…_plausibility`, `…_input_diagnostics` | diagnostics (see above) |
