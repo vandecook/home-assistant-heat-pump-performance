@@ -2,7 +2,7 @@
 
 [English](README.md) | **Deutsch**
 
-**Aktuelle Version: 0.4.0**
+**Aktuelle Version: 0.4.1**
 
 Repository: https://github.com/vandecook/home-assistant-heat-pump-performance
 
