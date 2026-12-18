@@ -25,6 +25,7 @@ from homeassistant.util import dt as dt_util
 
 from .calc import (
     COUNTER_DECREASE_TOLERANCE_KWH,
+    COUNTER_JITTER_REL,
     ELECTRICAL_TOLERANCE_KWH,
     MAX_INPUT_AGE_S,
     STATUS_COUNTER_DECREASE,
@@ -536,10 +537,13 @@ class HeatPumpPerformanceRuntime:
             # Glitch or counter replacement: never rebase on the first lower
             # reading (see CounterGuard).
             self._record_rejected(role, value_kwh, previous, value_kwh - previous, 0.0, STATUS_COUNTER_DECREASE, now)
-            if guard.on_lower(value_kwh, now.timestamp()):
-                self._confirm_counter_replacement(entity_id, role, value_kwh, previous, now)
-            else:
-                self.state.quality = QUALITY_INVALID
+            if value_kwh < previous * (1 - COUNTER_JITTER_REL):
+                # Real step back: a replacement candidate. Quality follows the
+                # grace period in _refresh_quality, not an immediate verdict.
+                if guard.on_lower(value_kwh, now.timestamp()):
+                    self._confirm_counter_replacement(entity_id, role, value_kwh, previous, now)
+            # else: meter flicker below the jitter threshold, not a candidate.
+            self._refresh_quality()
             self._schedule_save()
             self._notify()
             return
@@ -1486,11 +1490,19 @@ class HeatPumpPerformanceRuntime:
             # Short dropout: keep the last quality until the grace time is over
             # (the periodic timer re-evaluates).
             return
-        if self.state.unit_mismatch or any(
-            guard.pending is not None for role, guard in self._guards.items()
-            if any(role == r for _, r in required)
-        ):
+        if self.state.unit_mismatch:
             self.state.quality = QUALITY_INVALID
+            return
+        # A counter replacement candidate is invalid only once it has been
+        # pending longer than the grace time; within it the quality is kept.
+        candidates = [
+            guard.pending for role, guard in self._guards.items()
+            if guard.pending is not None and any(role == r for _, r in required)
+        ]
+        if any(now_ts - pending["since"] >= QUALITY_GRACE_S for pending in candidates):
+            self.state.quality = QUALITY_INVALID
+            return
+        if candidates:
             return
 
         # A freshly initialized source has a valid current value, but no previous
