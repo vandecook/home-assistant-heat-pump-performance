@@ -17,6 +17,14 @@
 - Heat per run: a run that is still open at a restart is discarded (counted),
   instead of being continued across the restart.
 
+**Fixed**
+
+- Counter guard: a backward step of less than 0.1 % of the last reading (a heat
+  meter flickering between two readings) is rejected but no longer treated as a
+  meter replacement candidate.
+- Quality: a pending meter replacement candidate makes the quality *invalid* only
+  after the grace time (300 s), not on the first lower reading.
+
 ## 0.4.0
 
 **New**

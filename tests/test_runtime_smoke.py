@@ -436,6 +436,9 @@ def test_thermal_meter_replacement_is_confirmed_by_timer(rt_module):
     assert rt.state.lifetime.thermal == pytest.approx(1)
     send(rt, states, clock, "sensor.thermal", 2)  # new meter
     assert rt.state.lifetime.thermal == pytest.approx(1)
+    assert rt.state.quality != "invalid"  # within the grace time
+    clock.advance(400)  # beyond QUALITY_GRACE_S (300 s)
+    asyncio.run(rt._async_periodic(clock.now()))
     assert rt.state.quality == "invalid"
     send(rt, states, clock, "sensor.thermal", 3, seconds=1800)
     # The meter then stands still (no events); the periodic timer confirms.
@@ -448,6 +451,18 @@ def test_thermal_meter_replacement_is_confirmed_by_timer(rt_module):
     assert rt.state.counter_replacements[-1]["old_kwh"] == 101
     send(rt, states, clock, "sensor.thermal", 4)
     assert rt.state.lifetime.thermal == pytest.approx(3)
+
+
+def test_small_backward_step_is_flicker_not_candidate(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.thermal", 101)
+    send(rt, states, clock, "sensor.thermal", 100.95)  # 0.05 back, 0.05 %: flicker
+    assert rt.state.rejected_thermal_last["reason"] == "counter_decrease"
+    assert rt._guards["thermal_energy"].pending is None
+    assert rt.state.quality != "invalid"
+    send(rt, states, clock, "sensor.thermal", 101)  # the meter reads the baseline again
+    assert rt._guards["thermal_energy"].pending is None
+    assert rt.state.quality != "invalid"
 
 
 def test_long_dropout_replacement_is_reverted(rt_module):

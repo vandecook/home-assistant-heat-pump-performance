@@ -686,6 +686,9 @@ LWZ303_REFERENCE_COP = ((-7.0, 2.7), (2.0, 3.3))
 # accepted, otherwise nothing is booked ever again.
 COUNTER_DECREASE_TOLERANCE_KWH = 1e-7
 COUNTER_RESET_CONFIRM_S = 3600.0
+# A backward step smaller than this share of the baseline is meter flicker (a
+# heat meter alternating between two readings), not a replacement candidate.
+COUNTER_JITTER_REL = 0.001
 ELECTRICAL_TOLERANCE_KWH = 1.0
 
 
