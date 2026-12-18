@@ -147,6 +147,14 @@ async def test_entities_keep_their_ids_and_yearly_counters_exist(hass: HomeAssis
     assert "last_reset" in hass.states.get("sensor.wp_hp_thermal_energy_daily").attributes
 
 
+async def test_meter_plausibility_entity(hass: HomeAssistant) -> None:
+    await _setup(hass)
+    state = hass.states.get("sensor.wp_hp_meter_plausibility")
+    assert state is not None
+    assert state.state == "ok"
+    assert state.attributes["rejects_24h"] == 0
+
+
 async def test_meter_updates_are_booked_into_day_and_year(hass: HomeAssistant) -> None:
     await _setup(hass)
     _set_meters(hass, 1001, 300.5)

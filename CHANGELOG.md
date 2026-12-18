@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.4.2
+
+**New**
+
+- Diagnostics: new entity `…_meter_plausibility` (*Plausibilität Wärmemengenzähler*)
+  rates the heat meter readings on their own: `ok`, `warning` (3 or more rejected
+  readings in 24 h, pending meter replacement), `error` (meter unavailable for more
+  than 5 minutes, wrong unit, 20 rejected readings in a row) or `inactive`. Before, a
+  meter that kept sending spikes showed up in no state at all. The same block is in
+  the diagnostics download (`meter_plausibility`).
+
+**Changed**
+
+- `…_plausibility` is now named *Plausibilität Berechnung*: it rates the
+  self-calculation. The entity ID stays the same.
+- Heat meter: an increment above the maximum thermal power over 15 minutes (with the
+  defaults 4.6 kWh) is booked only once the next reading confirms it. A reading that
+  falls back marks it as a spike (`jump_not_confirmed`). The spike filter's allowance
+  grows with the time since the last accepted reading, so after a long idle phase a
+  spike could pass it; the cross-check against the calculation is off exactly when the
+  heat meter's device also breaks flow and temperatures. A real large step (e.g. after
+  a dropout) is booked one reading later.
+
+**Fixed**
+
+- Counter guard: a backward step of less than 0.1 % of the last reading (a heat
+  meter flickering between two readings) is rejected but no longer treated as a
+  meter replacement candidate.
+- Quality: a pending meter replacement candidate makes the quality *invalid* only
+  after the grace time (300 s), not on the first lower reading.
+- Counter guard: a reading back in the flicker band just below the baseline cancels a
+  pending replacement candidate, and the hourly check confirms a replacement only for
+  a clear step back. Before, a single low glitch followed by flicker was confirmed as a
+  meter replacement after one hour.
+
 ## 0.4.1
 
 **New**
@@ -16,14 +51,6 @@
   counted, instead of being stored with an empty or zero value.
 - Heat per run: a run that is still open at a restart is discarded (counted),
   instead of being continued across the restart.
-
-**Fixed**
-
-- Counter guard: a backward step of less than 0.1 % of the last reading (a heat
-  meter flickering between two readings) is rejected but no longer treated as a
-  meter replacement candidate.
-- Quality: a pending meter replacement candidate makes the quality *invalid* only
-  after the grace time (300 s), not on the first lower reading.
 
 ## 0.4.0
 

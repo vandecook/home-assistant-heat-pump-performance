@@ -510,3 +510,32 @@ def test_run_status_sample_does_not_close_the_interpolation():
     readings, bracketed = t.reading_at(200)
     assert bracketed is False
     assert readings["meter"] == 10.0
+
+
+def test_assess_meter_health():
+    kw = dict(configured=True, unavailable=False, unit_mismatch=False,
+              replacement_pending=False, consecutive_rejects=0, rejects_24h=0)
+    assert calc.assess_meter_health(**kw) == ("ok", [])
+    assert calc.assess_meter_health(**{**kw, "configured": False}) == ("inactive", [])
+    assert calc.assess_meter_health(**{**kw, "rejects_24h": 2})[0] == "ok"
+    assert calc.assess_meter_health(**{**kw, "rejects_24h": 3}) == ("warning", ["rejects_24h:3"])
+    assert calc.assess_meter_health(**{**kw, "replacement_pending": True})[0] == "warning"
+    assert calc.assess_meter_health(**{**kw, "unavailable": True})[0] == "error"
+    assert calc.assess_meter_health(**{**kw, "unit_mismatch": True})[0] == "error"
+    assert calc.assess_meter_health(**{**kw, "consecutive_rejects": 20})[0] == "error"
+
+
+def test_rejects_in_window_counts_all_reasons():
+    stats = calc.PlausibilityStats()
+    stats.record_reject(100 * 3600, "excessive_energy_delta")
+    stats.record_reject(100 * 3600 + 60, "counter_decrease")
+    stats.record_reject(70 * 3600, "counter_decrease")  # older than 24 h
+    assert stats.rejects_in_window(100 * 3600 + 120) == 2
+    copy = calc.PlausibilityStats.from_dict(stats.to_dict())
+    assert copy.rejects_in_window(100 * 3600 + 120) == 2
+
+
+def test_counter_guard_jump_survives_restart():
+    guard = calc.CounterGuard()
+    guard.jump = {"value": 136.0, "since": 5.0}
+    assert calc.CounterGuard.from_dict(guard.to_dict()).jump == guard.jump

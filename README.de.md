@@ -2,7 +2,7 @@
 
 [English](README.md) | **Deutsch**
 
-**Aktuelle Version: 0.4.1**
+**Aktuelle Version: 0.4.2**
 
 Repository: https://github.com/vandecook/home-assistant-heat-pump-performance
 
@@ -271,12 +271,31 @@ zurückgesetzt: Die Basis springt auf den neuen Wert, die in dieser Stunde vom
 neuen Zähler gezählte Energie wird gebucht, eine Warnung landet im Log und unter
 **Einstellungen > Reparaturen** erscheint ein Hinweis. Springt der alte
 Zählerstand danach in einem Schritt zurück, wird der Tausch rückgängig gemacht.
+Ein Rückschritt um weniger als 0,1 % des letzten Werts (ein Zähler, der zwischen
+zwei Werten springt) wird verworfen, gilt aber nicht als möglicher Zählertausch.
 Kurze Ausfälle (`unavailable`) setzen `data_quality` erst nach 5 Minuten auf
 `invalid`.
 
+**Große Schritte des Wärmemengenzählers.** Die erlaubte Menge des Spike-Filters
+wächst mit der Zeit seit dem letzten akzeptierten Wert. Nach einer langen
+Stillstandsphase könnte ein Spike deshalb durchkommen. Ein Zuwachs über der
+maximalen Wärmeleistung für 15 Minuten (mit den Standardwerten 4,6 kWh) wird erst
+gebucht, wenn der nächste Wert ihn bestätigt. Fällt der nächste Wert zurück, zählt
+der Schritt als verworfener Spike (`jump_not_confirmed`). Ein echter großer Schritt,
+etwa nach einem Ausfall, wird einen Messwert später gebucht.
+
 **Diagnose-Entitäten**
 
-- `…_plausibility`: Zustand `inactive`, `ok`, `warning` oder `error`. Die Attribute sind
+Zähler und Berechnung werden getrennt bewertet. So ist ein defekter
+Wärmemengenzähler sichtbar, auch wenn die Berechnung in Ordnung ist, und umgekehrt.
+
+- `…_meter_plausibility` (*Plausibilität Wärmemengenzähler*): die Werte des
+  Wärmemengenzählers für sich. `error`: länger als 5 Minuten nicht verfügbar, falsche
+  Einheit oder 20 verworfene Werte in Folge. `warning`: 3 oder mehr verworfene Werte
+  in 24 Stunden oder ein Zählertausch, der länger als 5 Minuten ansteht. Attribute:
+  `warnings`, `rejects_24h`, `consecutive_rejects`, `last_rejected_reason`,
+  `jump_pending` (ein großer Schritt wartet auf Bestätigung).
+- `…_plausibility` (*Plausibilität Berechnung*): die eigene Berechnung. Zustand `inactive`, `ok`, `warning` oder `error`. Die Attribute sind
   eine kurze Zusammenfassung: `warnings` (betreffen die Zahlen), `info` (Hinweise),
   `impact_kwh` (Energieeffekt je Befund), `mismatch_pct_30d` und `missing_inputs_24h`.
   Bewusst klein gehalten, damit Recorder und InfluxDB nicht anwachsen. Alle Details
@@ -288,7 +307,7 @@ Kurze Ausfälle (`unavailable`) setzen `data_quality` erst nach 5 Minuten auf
   und einem `calculation`-Block mit effektiver Wärmeenergie, berechneter Wärme und
   Abtauverlust je Zeitraum.
 
-Die Attribute dieser beiden Entitäten ändern sich mit jedem Messwert und werden
+Die Attribute dieser Entitäten ändern sich mit jedem Messwert und werden
 deshalb nicht in die Recorder-Datenbank geschrieben (in der Oberfläche sind sie
 weiter sichtbar). Für einen vollständigen Dump: **Einstellungen > Geräte & Dienste
 > Heat Pump Performance > ⋮ > Diagnose herunterladen**. Die Datei enthält
@@ -319,7 +338,7 @@ der Config-Entry-ID):
 | `…_heat_last_run` | Wärme des letzten Verdichterlaufs, Liste der letzten Läufe im Attribut `runs` (ab 0.4.0, mit Heizen/Warmwasser aktiv oder „Verdichter läuft“) |
 | `…_cop_reference` | Hersteller-COP bei der aktuellen Außentemperatur (gilt für 35 °C Vorlauf) |
 | `…_spike_count` | verworfene Ausreißer des Wärmemengenzählers; die Attribute zeigen auch verworfene Stromzählerwerte und bestätigte Zählertausche |
-| `…_plausibility`, `…_input_diagnostics` | Diagnose (siehe oben) |
+| `…_meter_plausibility`, `…_plausibility`, `…_input_diagnostics` | Diagnose (siehe oben) |
 
 Die Energie-Sensoren `_daily` und `_yearly` nutzen `state_class: total` mit
 `last_reset` am Periodenbeginn, damit Langzeitstatistik und Energie-Dashboard den

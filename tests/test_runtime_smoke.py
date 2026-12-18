@@ -465,6 +465,76 @@ def test_small_backward_step_is_flicker_not_candidate(rt_module):
     assert rt.state.quality != "invalid"
 
 
+def test_spike_after_idle_waits_for_confirmation(rt_module):
+    """After a long idle phase a +35 kWh spike passes the time-based filter."""
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.thermal", 101)
+    booked = rt.state.lifetime.thermal
+    send(rt, states, clock, "sensor.thermal", 136, seconds=3 * 3600)  # spike after idle
+    assert rt.state.lifetime.thermal == pytest.approx(booked)  # held, not booked
+    assert rt._guards["thermal_energy"].jump["value"] == 136
+    send(rt, states, clock, "sensor.thermal", 101.1, seconds=600)  # falls back
+    assert rt.state.lifetime.thermal == pytest.approx(booked + 0.1)
+    assert rt.state.rejected_thermal_last["reason"] == "jump_not_confirmed"
+    assert rt._guards["thermal_energy"].jump is None
+    assert rt._guards["thermal_energy"].pending is None
+    clock.advance(3700)
+    asyncio.run(rt._async_periodic(clock.now()))
+    assert "abc_counter_replaced_thermal_energy" not in clock.issues
+
+
+def test_real_large_step_is_booked_once_confirmed(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.thermal", 101)
+    booked = rt.state.lifetime.thermal
+    send(rt, states, clock, "sensor.thermal", 121, seconds=2 * 3600)  # after a dropout
+    assert rt.state.lifetime.thermal == pytest.approx(booked)
+    send(rt, states, clock, "sensor.thermal", 122)  # stays up: real
+    assert rt.state.lifetime.thermal == pytest.approx(booked + 21)
+    assert rt._guards["thermal_energy"].jump is None
+
+
+def test_low_glitch_then_flicker_is_no_replacement(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.thermal", 101)
+    send(rt, states, clock, "sensor.thermal", 50)  # garbage low: candidate
+    assert rt._guards["thermal_energy"].pending is not None
+    send(rt, states, clock, "sensor.thermal", 100.95)  # back in the flicker band
+    assert rt._guards["thermal_energy"].pending is None
+    clock.advance(3700)
+    asyncio.run(rt._async_periodic(clock.now()))
+    assert rt.state.last_values["sensor.thermal"] == 101
+    assert "abc_counter_replaced_thermal_energy" not in clock.issues
+
+
+def test_periodic_does_not_confirm_flicker(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.thermal", 101)
+    send(rt, states, clock, "sensor.thermal", 50)  # candidate
+    states.set("sensor.thermal", 100.95)  # current state flickers, no event handled
+    clock.advance(3700)
+    asyncio.run(rt._async_periodic(clock.now()))
+    assert rt.state.last_values["sensor.thermal"] == 101
+    assert rt._guards["thermal_energy"].pending is None
+
+
+def test_meter_plausibility(rt_module):
+    rt, states, clock = make_meter_runtime(rt_module)
+    send(rt, states, clock, "sensor.thermal", 101)
+    assert rt.meter_diagnostics()["health"] == "ok"
+    for value in (5000, 6000, 7000):  # three rejected spikes
+        send(rt, states, clock, "sensor.thermal", value)
+    diag = rt.meter_diagnostics()
+    assert diag["health"] == "warning"
+    assert diag["rejects_24h"] == 3
+    assert "rejects_24h:3" in diag["warnings"]
+    send(rt, states, clock, "sensor.thermal", "unavailable")
+    clock.advance(400)
+    asyncio.run(rt._async_periodic(clock.now()))
+    assert rt.meter_diagnostics()["health"] == "error"
+    assert "unavailable" in rt.meter_diagnostics()["warnings"]
+
+
 def test_long_dropout_replacement_is_reverted(rt_module):
     rt, states, clock = make_meter_runtime(rt_module)
     send(rt, states, clock, "sensor.elec", 0)
@@ -513,8 +583,9 @@ def test_midnight_rolls_periods_without_input(rt_module):
 def test_yearly_bucket_keeps_running_and_rolls(rt_module):
     rt, states, clock = make_meter_runtime(rt_module)
     send(rt, states, clock, "sensor.thermal", 110, seconds=3600)
+    send(rt, states, clock, "sensor.thermal", 110.5)  # confirms the large step
     send(rt, states, clock, "sensor.elec", 52)
-    assert rt.state.yearly.thermal == pytest.approx(10)
+    assert rt.state.yearly.thermal == pytest.approx(10.5)
     assert rt.state.yearly.net_electrical == pytest.approx(2)
     clock.current = clock.current.replace(year=clock.current.year + 1, month=1, day=1, hour=0, minute=0)
     asyncio.run(rt._async_midnight(clock.now()))

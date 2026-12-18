@@ -86,6 +86,7 @@ async def async_setup_entry(
             HeatPumpEnergySensor(entry, runtime, "thermal", "thermal_energy"),
             HeatPumpEnergySensor(entry, runtime, "net_electrical", "electrical_energy"),
             HeatPumpInputDiagnosticsSensor(entry, runtime),
+            HeatPumpMeterPlausibilitySensor(entry, runtime),
             HeatPumpGrossRatioSensor(entry, runtime, "lifetime", "cop_gross", "Brutto-Arbeitszahl"),
             HeatPumpGrossRatioSensor(entry, runtime, "daily", "cop_gross_daily", "Brutto-Arbeitszahl täglich"),
             HeatPumpGrossRatioSensor(entry, runtime, "monthly", "cop_gross_monthly", "Brutto-Arbeitszahl monatlich"),
@@ -544,7 +545,7 @@ class HeatPumpPlausibilitySensor(HeatPumpBaseSensor):
 
     def __init__(self, entry, runtime):
         super().__init__(entry, runtime, "plausibility")
-        self._attr_name = "Plausibilität"
+        self._attr_name = "Plausibilität Berechnung"
 
     @property
     def native_value(self):
@@ -553,6 +554,32 @@ class HeatPumpPlausibilitySensor(HeatPumpBaseSensor):
     @property
     def extra_state_attributes(self):
         return self.runtime.calc_summary()
+
+
+class HeatPumpMeterPlausibilitySensor(HeatPumpBaseSensor):
+    """Plausibility of the heat meter readings: inactive / ok / warning / error.
+
+    Judges the meter on its own (dropouts, unit, rejected readings, pending
+    counter replacement), independent of the self-calculation, so that a broken
+    meter is visible even while the calculation is fine, and vice versa.
+    """
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:gauge"
+    _unrecorded_attributes = frozenset({MATCH_ALL})
+
+    def __init__(self, entry, runtime):
+        super().__init__(entry, runtime, "meter_plausibility")
+        self._attr_name = "Plausibilität Wärmemengenzähler"
+
+    @property
+    def native_value(self):
+        return self.runtime.meter_diagnostics()["health"]
+
+    @property
+    def extra_state_attributes(self):
+        diag = self.runtime.meter_diagnostics()
+        return {key: value for key, value in diag.items() if key != "health"}
 
 
 class HeatPumpReferenceCopSensor(HeatPumpBaseSensor):
