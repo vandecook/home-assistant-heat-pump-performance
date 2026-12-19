@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.1
+
+**Changed**
+
+- Self-calculation: rejected samples no longer throw away the whole interval around
+  them. The heat is integrated from the last valid sample to the next valid one, with
+  a linear ramp across the rejected ones. New setting *Lücken über verworfene Werte
+  überbrücken bis* (`max_bridge_s`, default 900 s = 15 min, `0` = off as before). No
+  bridge is formed across an on/off change of the compressor, heating, hot water or
+  defrost signal, and bridged windows are not used for the comparison with the heat
+  meter. Diagnostics gain `gaps.bridged_seconds_total`, `gaps.bridged_kwh_total`,
+  `gaps.bridge_count` and `impact_kwh.bridged_gaps`.
+- A gap between valid samples of 5 to 15 minutes (e.g. a slow device) is now bridged
+  as well instead of being skipped.
+
 ## 0.5.0
 
 **Changed**

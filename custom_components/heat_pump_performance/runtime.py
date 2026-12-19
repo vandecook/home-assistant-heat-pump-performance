@@ -62,7 +62,9 @@ from .const import (
     CONF_MAX_DELTA_T,
     CONF_MAX_ELECTRICAL_POWER,
     CONF_MAX_FLOW,
+    CONF_MAX_BRIDGE,
     CONF_MAX_INPUT_AGE,
+    DEFAULT_MAX_BRIDGE_S,
     CONF_MIN_FLOW,
     CONF_OUTDOOR_TEMP,
     CONF_REF_COP_COLD,
@@ -306,7 +308,12 @@ class HeatPumpPerformanceRuntime:
         self.state = RuntimeState()
         self._unsub: Callable[[], None] | None = None
         self._listeners: list[Callable[[], None]] = []
-        self._integrator = ThermalIntegrator(max_gap_s=300.0)
+        self._integrator = ThermalIntegrator(
+            max_gap_s=300.0,
+            max_bridge_s=float(self.data.get(CONF_MAX_BRIDGE, DEFAULT_MAX_BRIDGE_S)),
+        )
+        # Last on/off value of each heat pump state flag (bridge boundaries).
+        self._state_flags: dict[str, bool] = {}
         defrost_k = float(self.data.get(CONF_DEFROST_DELTA_T, 0.5))
         self._defrost = DefrostDetector(
             threshold_k=defrost_k,
@@ -380,6 +387,7 @@ class HeatPumpPerformanceRuntime:
             self.state.accepted_at.setdefault(entity_id, dt_util.now().isoformat())
         self._refresh_quality()
         await self._async_initial_year_backfill_if_needed()
+        self._seed_state_flags()
 
         entities = [
             self.data[CONF_THERMAL_ENERGY],
@@ -398,6 +406,8 @@ class HeatPumpPerformanceRuntime:
         if self.data.get(CONF_DEFROST_ACTIVE):
             entities.append(self.data[CONF_DEFROST_ACTIVE])
             self._defrost_flag.seed(dt_util.now().timestamp(), bool(self.is_on(self.data[CONF_DEFROST_ACTIVE])))
+        if self.calc_enabled and self.data.get(CONF_COMPRESSOR_ACTIVE):
+            entities.append(self.data[CONF_COMPRESSOR_ACTIVE])
         entities.extend(self._calc_roles)
         if self.run_tracking_enabled:
             entities.extend(e for e in self._run_sources() if e not in entities)
@@ -469,6 +479,9 @@ class HeatPumpPerformanceRuntime:
         entity_id = event.data["entity_id"]
         new_state: State | None = event.data.get("new_state")
 
+        if entity_id in self._state_flag_entities():
+            self._on_state_flag(entity_id, new_state)
+
         if self.run_tracking_enabled and entity_id in self._run_sources():
             self._on_compressor_state(now, new_state)
             if entity_id not in self._other_inputs():
@@ -494,6 +507,7 @@ class HeatPumpPerformanceRuntime:
         if entity_id in (
             self.data.get(CONF_HEATING_ACTIVE),
             self.data.get(CONF_DHW_ACTIVE),
+            self.data.get(CONF_COMPRESSOR_ACTIVE),
         ):
             self._notify()
             return
@@ -1142,6 +1156,27 @@ class HeatPumpPerformanceRuntime:
         await self._save_if_due(now)
         self._notify()
 
+    def _state_flag_entities(self) -> list[str]:
+        """Heat pump states across whose change no gap is bridged."""
+        keys = (CONF_COMPRESSOR_ACTIVE, CONF_HEATING_ACTIVE, CONF_DHW_ACTIVE, CONF_DEFROST_ACTIVE)
+        return [self.data[key] for key in keys if self.data.get(key)]
+
+    def _seed_state_flags(self) -> None:
+        for entity_id in self._state_flag_entities():
+            value = self._flag_value(self.hass.states.get(entity_id))
+            if value is not None:
+                self._state_flags[entity_id] = value
+
+    def _on_state_flag(self, entity_id: str, new_state: State | None) -> None:
+        """A real on/off change ends a pending bridge; dropouts do not."""
+        value = self._flag_value(new_state)
+        if value is None:
+            return
+        previous = self._state_flags.get(entity_id)
+        self._state_flags[entity_id] = value
+        if previous is not None and previous != value:
+            self._integrator.state_changed()
+
     def _calc_window_valid(self, now: datetime) -> bool:
         """True when the calculation covered the window since the last meter step."""
         if not self.calc_enabled:
@@ -1262,6 +1297,7 @@ class HeatPumpPerformanceRuntime:
                 "max_flow": data.get(CONF_MAX_FLOW),
                 "max_delta_t": data.get(CONF_MAX_DELTA_T),
                 "max_input_age_s": data.get(CONF_MAX_INPUT_AGE),
+                "max_bridge_s": data.get(CONF_MAX_BRIDGE, DEFAULT_MAX_BRIDGE_S),
             },
             "defrost": {
                 "source": data.get(CONF_DEFROST_SOURCE, "calculated"),
@@ -1316,6 +1352,8 @@ class HeatPumpPerformanceRuntime:
                 else round(self.state.cmp_meter_kwh - self.state.cmp_calc_kwh, 2),
                 "defrost_loss_lifetime": round(life.calc_loss, 2),
                 "defrost_flag_mismatch": 0.0,
+                # Heat and loss booked across rejected samples by interpolation.
+                "bridged_gaps": round(self._integrator.bridged_kwh_total, 2),
             },
             "power_kw": self.state.calc_power_kw,
             "last_sample_status": self.state.calc_status,
@@ -1355,6 +1393,10 @@ class HeatPumpPerformanceRuntime:
             "gaps": {
                 "gap_seconds_total": round(self._integrator.gap_seconds_total, 1),
                 "last_gap": self._integrator.last_gap_ts,
+                "max_bridge_s": self._integrator.max_bridge_s,
+                "bridged_seconds_total": round(self._integrator.bridged_seconds_total, 1),
+                "bridged_kwh_total": round(self._integrator.bridged_kwh_total, 4),
+                "bridge_count": self._integrator.bridge_count,
             },
             "cop_gross_status": cop_state,
             "reference_cop": self.reference_cop(),
@@ -1919,6 +1961,9 @@ class HeatPumpPerformanceRuntime:
             self._defrost_flag.reset()
             self._loss_gate.reset()
             self._integrator.gap_seconds_total = 0.0
+            self._integrator.bridged_seconds_total = 0.0
+            self._integrator.bridged_kwh_total = 0.0
+            self._integrator.bridge_count = 0
         self._refresh_quality()
         await self._save()
         self._notify()
@@ -1964,6 +2009,9 @@ class HeatPumpPerformanceRuntime:
                 "defrost_flag": self._defrost_flag.to_dict(),
                 "defrost_ignored_loss_kwh": self._loss_gate.ignored_kwh,
                 "gap_seconds_total": self._integrator.gap_seconds_total,
+                "bridged_seconds_total": self._integrator.bridged_seconds_total,
+                "bridged_kwh_total": self._integrator.bridged_kwh_total,
+                "bridge_count": self._integrator.bridge_count,
             },
             "runs": self.runs.to_dict(),
         }
@@ -2021,6 +2069,9 @@ class HeatPumpPerformanceRuntime:
         self._defrost_flag.restore(calc.get("defrost_flag"))
         self._loss_gate.ignored_kwh = float(calc.get("defrost_ignored_loss_kwh", 0.0) or 0.0)
         self._integrator.gap_seconds_total = float(calc.get("gap_seconds_total", 0.0) or 0.0)
+        self._integrator.bridged_seconds_total = float(calc.get("bridged_seconds_total", 0.0) or 0.0)
+        self._integrator.bridged_kwh_total = float(calc.get("bridged_kwh_total", 0.0) or 0.0)
+        self._integrator.bridge_count = int(calc.get("bridge_count", 0) or 0)
         self.runs.restore(data.get("runs"))
 
     async def _save(self) -> None:

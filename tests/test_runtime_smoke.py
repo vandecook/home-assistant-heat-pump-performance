@@ -231,6 +231,52 @@ def test_rejected_samples_are_counted_and_not_booked(rt_module):
     assert diag["last_sample_status"] == "delta_t_too_large"
 
 
+def test_rejected_samples_are_bridged_to_the_next_valid_sample(rt_module):
+    rt, states, clock = make_runtime(rt_module, "calculated")
+    feed(rt, states, clock, 60, 10, flow=0.7, supply=30, ret=25)
+    before = rt.state.lifetime.calc_heat
+    feed(rt, states, clock, 30, 10, supply=150)  # sensor glitch: nothing yet
+    assert rt.state.lifetime.calc_heat == before
+    feed(rt, states, clock, 11, 10, supply=30)  # valid again: bridge books the gap
+    gained = rt.state.lifetime.calc_heat - before
+    # 4 intervals of 11 s at constant 5 K, the glitch included.
+    assert gained == pytest.approx(0.7 * 1.163 * 5 * 44 / 3600, rel=0.01)
+    gaps = rt.calc_diagnostics()["gaps"]
+    assert gaps["bridge_count"] == 1
+    assert gaps["max_bridge_s"] == 900
+    assert gaps["bridged_kwh_total"] == pytest.approx(gained, abs=1e-4)
+    # The bridged window is not used for the comparison with the heat meter.
+    assert not rt._calc_window_valid(clock.now())
+
+
+def test_bridge_refused_across_defrost_flag_change(rt_module):
+    rt, states, clock = make_runtime(
+        rt_module, "calculated", {rt_module[1].CONF_DEFROST_ACTIVE: "binary_sensor.defrost"}
+    )
+    states.set("binary_sensor.defrost", "off")
+    rt._seed_state_flags()
+    feed(rt, states, clock, 60, 10, flow=0.7, supply=30, ret=25)
+    before = rt.state.lifetime.calc_heat
+    feed(rt, states, clock, 30, 10, supply=150)
+    states.set("binary_sensor.defrost", "on")
+    event = types.SimpleNamespace(
+        data={"entity_id": "binary_sensor.defrost", "new_state": states.get("binary_sensor.defrost")}
+    )
+    asyncio.run(rt._handle_state_changed(event))
+    feed(rt, states, clock, 11, 10, supply=30)
+    assert rt.state.lifetime.calc_heat == before
+    assert rt.calc_diagnostics()["gaps"]["bridge_count"] == 0
+
+
+def test_bridge_off_keeps_old_behaviour(rt_module):
+    rt, states, clock = make_runtime(rt_module, "calculated", {rt_module[1].CONF_MAX_BRIDGE: 0})
+    feed(rt, states, clock, 60, 10, flow=0.7, supply=30, ret=25)
+    before = rt.state.lifetime.calc_heat
+    feed(rt, states, clock, 30, 10, supply=150)
+    feed(rt, states, clock, 11, 10, supply=30)
+    assert rt.state.lifetime.calc_heat == before
+
+
 def test_unavailable_input_breaks_chain(rt_module):
     rt, states, clock = make_runtime(rt_module, "calculated")
     feed(rt, states, clock, 30, 10, flow=0.7, supply=30, ret=25)

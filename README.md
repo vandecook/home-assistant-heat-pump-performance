@@ -2,7 +2,7 @@
 
 **English** | [Deutsch](README.de.md)
 
-**Current version: 0.5.0**
+**Current version: 0.5.1**
 
 Repository: https://github.com/vandecook/home-assistant-heat-pump-performance
 
@@ -242,8 +242,18 @@ Every check is counted per reason and shown in the diagnostics.
 | COP range | warning when the lifetime gross COP is below 0.8 or above 8 (needs ≥ 2 kWh of electrical energy) |
 | Consecutive rejects | error after 20 rejected samples in a row |
 
-Rejected samples are never booked. A rejected sample or a gap longer than 5 minutes
-breaks the integration chain; the missing interval is skipped, not extrapolated.
+Rejected samples are never booked themselves. The integration runs from the last
+valid sample to the next valid one: an interval across rejected samples (or a gap
+longer than 5 minutes) is **bridged** by a linear ramp between the two valid values,
+as long as it is not longer than the setting *Bridge gaps across rejected values up
+to* (`max_bridge_s`, default 900 s = 15 min, `0` turns bridging off). A gap is not
+bridged when the compressor, heating, hot water or defrost signal changed on/off
+inside it, because the power then does not change linearly; such a gap, and any
+longer one, is skipped, not extrapolated. A defrost that starts inside a bridge is
+split into heat and loss like any other sign change. Bridged windows are left out of
+the comparison with the heat meter. The diagnostics show the bridged time and energy
+(`gaps.bridged_seconds_total`, `gaps.bridged_kwh_total`, `gaps.bridge_count`,
+`impact_kwh.bridged_gaps`).
 Flow, supply and return normally arrive as separate state changes, so they are
 collected and evaluated once per second. The calculation is also evaluated every
 30 s with the last known values, so a constant reading keeps integrating.

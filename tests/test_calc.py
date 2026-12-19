@@ -56,7 +56,7 @@ def test_split_trapezoid_zero_crossing_symmetric():
 
 
 def test_integrator_books_and_skips_gaps():
-    integ = calc.ThermalIntegrator(max_gap_s=300)
+    integ = calc.ThermalIntegrator(max_gap_s=300, max_bridge_s=0)
     assert integ.step(0, 3.6) == (0.0, 0.0)  # first sample books nothing
     heat, loss = integ.step(3600 / 10, 3.6)  # 6 min > max gap -> skipped
     assert (heat, loss) == (0.0, 0.0)
@@ -65,11 +65,75 @@ def test_integrator_books_and_skips_gaps():
     assert heat == pytest.approx(0.1) and loss == 0.0
 
 
-def test_integrator_invalid_sample_breaks_chain():
-    integ = calc.ThermalIntegrator()
+def test_integrator_invalid_sample_breaks_chain_without_bridge():
+    integ = calc.ThermalIntegrator(max_bridge_s=0)
     integ.step(0, 2.0)
     assert integ.step(10, None) == (0.0, 0.0)
-    assert integ.step(20, 2.0) == (0.0, 0.0)  # previous was invalid
+    assert integ.step(20, 2.0) == (0.0, 0.0)  # bridging off
+    assert integ.gap_seconds_total == pytest.approx(20)
+
+
+def test_integrator_bridges_rejected_samples_linearly():
+    integ = calc.ThermalIntegrator(max_gap_s=300, max_bridge_s=900)
+    integ.step(0, 2.0)
+    assert integ.step(30, None) == (0.0, 0.0)
+    assert integ.step(60, None) == (0.0, 0.0)
+    heat, loss = integ.step(360, 4.0)  # 6 min ramp 2 -> 4 kW = 0.3 kWh
+    assert heat == pytest.approx(0.3) and loss == 0.0
+    assert integ.bridge_count == 1
+    assert integ.bridged_seconds_total == pytest.approx(360)
+    assert integ.bridged_kwh_total == pytest.approx(0.3)
+    assert integ.gap_seconds_total == 0.0
+    # The chain continues normally from the new anchor.
+    heat, _ = integ.step(390, 4.0)
+    assert heat == pytest.approx(4.0 * 30 / 3600)
+    assert integ.bridge_count == 1
+
+
+def test_integrator_bridges_long_gap_without_rejects():
+    integ = calc.ThermalIntegrator(max_gap_s=300, max_bridge_s=900)
+    integ.step(0, 3.6)
+    heat, _ = integ.step(600, 3.6)  # 10 min > max gap, <= bridge
+    assert heat == pytest.approx(0.6)
+    assert integ.bridge_count == 1 and integ.last_gap_ts == 600
+
+
+def test_integrator_does_not_bridge_beyond_limit():
+    integ = calc.ThermalIntegrator(max_gap_s=300, max_bridge_s=900)
+    integ.step(0, 2.0)
+    integ.step(30, None)
+    assert integ.step(901, 2.0) == (0.0, 0.0)
+    assert integ.gap_seconds_total == pytest.approx(901)
+    assert integ.bridge_count == 0
+
+
+def test_integrator_does_not_bridge_across_state_change():
+    integ = calc.ThermalIntegrator(max_gap_s=300, max_bridge_s=900)
+    integ.step(0, 5.0)
+    integ.step(30, None)
+    integ.state_changed()  # e.g. compressor stopped during the dropout
+    assert integ.step(120, 0.5) == (0.0, 0.0)
+    assert integ.bridge_count == 0
+    # A state change without rejected samples does not break the chain.
+    integ.state_changed()
+    heat, _ = integ.step(150, 0.5)
+    assert heat == pytest.approx(0.5 * 30 / 3600)
+
+
+def test_integrator_bridge_splits_defrost_zero_crossing():
+    integ = calc.ThermalIntegrator(max_gap_s=300, max_bridge_s=900)
+    integ.step(0, 2.0)
+    integ.step(60, None)
+    heat, loss = integ.step(3600 / 10, -2.0)  # 6 min ramp +2 -> -2 kW
+    assert heat == pytest.approx(0.05) and loss == pytest.approx(0.05)
+    assert integ.bridged_kwh_total == pytest.approx(0.1)
+
+
+def test_integrator_rejected_sample_before_first_anchor():
+    integ = calc.ThermalIntegrator()
+    assert integ.step(0, None) == (0.0, 0.0)
+    assert integ.step(30, 2.0) == (0.0, 0.0)  # first valid sample: anchor only
+    assert integ.bridge_count == 0
 
 
 def test_defrost_detector_counts_sustained_negative_only():

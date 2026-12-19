@@ -40,7 +40,9 @@ from .const import (
     CONF_MAX_DELTA_T,
     CONF_MAX_ELECTRICAL_POWER,
     CONF_MAX_FLOW,
+    CONF_MAX_BRIDGE,
     CONF_MAX_INPUT_AGE,
+    DEFAULT_MAX_BRIDGE_S,
     CONF_MIN_FLOW,
     CONF_NAME,
     CONF_OUTDOOR_TEMP,
@@ -164,6 +166,7 @@ def _calc_settings_schema(data: dict[str, Any]) -> dict[Any, Any]:
         vol.Required(CONF_MAX_FLOW, default=value(CONF_MAX_FLOW, 3.0)): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=1000)),
         vol.Required(CONF_MAX_DELTA_T, default=value(CONF_MAX_DELTA_T, 25.0)): vol.All(vol.Coerce(float), vol.Range(min=1, max=100)),
         vol.Required(CONF_MAX_INPUT_AGE, default=value(CONF_MAX_INPUT_AGE, 600)): vol.All(vol.Coerce(float), vol.Range(min=0, max=86400)),
+        vol.Required(CONF_MAX_BRIDGE, default=value(CONF_MAX_BRIDGE, DEFAULT_MAX_BRIDGE_S)): vol.All(vol.Coerce(float), vol.Range(min=0, max=3600)),
         vol.Required(CONF_DEFROST_SOURCE, default=value(CONF_DEFROST_SOURCE, DEFROST_SOURCE_CALCULATED)): selector.SelectSelector(
             selector.SelectSelectorConfig(
                 options=DEFROST_SOURCES,

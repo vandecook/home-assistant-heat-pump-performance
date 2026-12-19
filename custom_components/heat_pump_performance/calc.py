@@ -416,42 +416,85 @@ def split_trapezoid(p0_kw: float, p1_kw: float, dt_h: float) -> tuple[float, flo
     return heat, loss
 
 
-class ThermalIntegrator:
-    """Integrate signed thermal power samples into heat and loss energy."""
+DEFAULT_MAX_BRIDGE_S = 900.0
 
-    def __init__(self, max_gap_s: float = 300.0) -> None:
+
+class ThermalIntegrator:
+    """Integrate signed thermal power samples into heat and loss energy.
+
+    The integration runs from the last *valid* sample (the anchor) to the next
+    valid one. Rejected samples do not move the anchor: the interval across them
+    is bridged by a linear ramp between the two valid ends, as long as it is not
+    longer than ``max_bridge_s`` and no heat pump state changed in between. A
+    zero crossing inside the bridge is split into heat and loss as usual.
+    """
+
+    def __init__(self, max_gap_s: float = 300.0, max_bridge_s: float = DEFAULT_MAX_BRIDGE_S) -> None:
         self.max_gap_s = max_gap_s
+        self.max_bridge_s = max(0.0, max_bridge_s)
         self.last_ts: float | None = None
         self.last_power_kw: float | None = None
         self.gap_seconds_total: float = 0.0
         self.last_gap_ts: float | None = None
+        self.bridged_seconds_total: float = 0.0
+        self.bridged_kwh_total: float = 0.0
+        self.bridge_count: int = 0
+        # A rejected sample came after the anchor (a bridge is pending).
+        self._rejected_since_anchor = False
+        # A heat pump state (compressor, heating, hot water, defrost) changed
+        # after the anchor: the power is not linear across it.
+        self._state_changed_since_anchor = False
 
     def reset(self) -> None:
         self.last_ts = None
         self.last_power_kw = None
+        self._rejected_since_anchor = False
+        self._state_changed_since_anchor = False
+
+    def state_changed(self) -> None:
+        """Note a heat pump state change; no bridge is formed across it."""
+        self._state_changed_since_anchor = True
 
     def step(self, ts: float, power_kw: float | None) -> tuple[float, float]:
         """Add a sample at unix time ``ts``; return ``(heat_kwh, loss_kwh)``.
 
-        The interval since the previous sample is only booked when both ends are
-        valid and the gap is not longer than ``max_gap_s``. Longer gaps (restart,
-        unavailable sensor) are skipped rather than extrapolated and remembered
-        in ``last_gap_ts`` so cross-checks know the window is incomplete.
+        ``None`` is a rejected sample: nothing is booked and the anchor stays.
+        A valid sample books the interval since the anchor:
+
+        - directly, when no sample was rejected in between and the gap is not
+          longer than ``max_gap_s``;
+        - as a bridge, when samples were rejected or the gap is longer, the gap
+          is not longer than ``max_bridge_s`` and no heat pump state changed;
+        - not at all otherwise (counted in ``gap_seconds_total``).
+
+        Bridged and skipped intervals are remembered in ``last_gap_ts``, so the
+        cross-checks against the heat meter leave such windows out.
         """
+        if power_kw is None:
+            if self.last_ts is not None:
+                self._rejected_since_anchor = True
+            self.last_gap_ts = ts
+            return 0.0, 0.0
         heat = loss = 0.0
         prev_ts, prev_p = self.last_ts, self.last_power_kw
-        if prev_ts is not None:
+        if prev_ts is not None and prev_p is not None and ts > prev_ts:
             gap = ts - prev_ts
-            if gap > self.max_gap_s:
-                self.gap_seconds_total += gap
-                self.last_gap_ts = ts
-            elif prev_p is not None and power_kw is not None and gap > 0:
+            direct = not self._rejected_since_anchor and gap <= self.max_gap_s
+            if direct:
                 heat, loss = split_trapezoid(prev_p, power_kw, gap / 3600.0)
-            elif prev_p is None or power_kw is None:
-                # A rejected sample breaks the chain: treat as a (short) gap.
+            elif gap <= self.max_bridge_s and not self._state_changed_since_anchor:
+                heat, loss = split_trapezoid(prev_p, power_kw, gap / 3600.0)
+                self.bridged_seconds_total += gap
+                self.bridged_kwh_total += heat + loss
+                self.bridge_count += 1
+                self.last_gap_ts = ts
+            else:
+                self.gap_seconds_total += gap
                 self.last_gap_ts = ts
         self.last_ts = ts
         self.last_power_kw = power_kw
+        self._rejected_since_anchor = False
+        self._state_changed_since_anchor = False
         return heat, loss
 
 

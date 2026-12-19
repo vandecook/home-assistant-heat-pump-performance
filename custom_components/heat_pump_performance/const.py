@@ -79,6 +79,9 @@ DEFROST_SOURCE_HEAT_PUMP = "heat_pump"
 DEFROST_SOURCES = [DEFROST_SOURCE_CALCULATED, DEFROST_SOURCE_HEAT_PUMP]
 CONF_MAX_ELECTRICAL_POWER = "max_electrical_power_kw"
 CONF_MAX_INPUT_AGE = "max_input_age_s"
+# Longest interval across rejected samples that is bridged by interpolation (v0.6.0).
+CONF_MAX_BRIDGE = "max_bridge_s"
+DEFAULT_MAX_BRIDGE_S = 900
 CONF_REF_COP_COLD = "ref_cop_cold"
 CONF_REF_COP_WARM = "ref_cop_warm"
 
