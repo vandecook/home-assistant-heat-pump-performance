@@ -2,7 +2,7 @@
 
 [English](README.md) | **Deutsch**
 
-**Aktuelle Version: 0.5.0**
+**Aktuelle Version: 0.5.1**
 
 Repository: https://github.com/vandecook/home-assistant-heat-pump-performance
 
@@ -250,9 +250,19 @@ Jede Prüfung wird je Grund gezählt und in der Diagnose angezeigt.
 | COP-Bereich | Warnung, wenn der Gesamtzeit-Brutto-COP unter 0,8 oder über 8 liegt (ab 2 kWh elektrischer Energie) |
 | Aufeinanderfolgende Ablehnungen | Fehler nach 20 verworfenen Messwerten in Folge |
 
-Verworfene Messwerte werden nie gebucht. Ein verworfener Messwert oder eine Lücke
-von mehr als 5 Minuten unterbricht die Integrationskette; das fehlende Intervall
-wird übersprungen, nicht hochgerechnet. Durchfluss, Vorlauf und Rücklauf kommen
+Verworfene Messwerte selbst werden nie gebucht. Integriert wird vom letzten gültigen
+bis zum nächsten gültigen Messwert: Ein Intervall über verworfene Messwerte (oder
+eine Lücke von mehr als 5 Minuten) wird mit einer linearen Rampe zwischen den beiden
+gültigen Werten **überbrückt**, sofern es nicht länger ist als die Einstellung
+*Lücken über verworfene Werte überbrücken bis* (`max_bridge_s`, Standard 900 s =
+15 min, `0` schaltet das Überbrücken ab). Nicht überbrückt wird, wenn sich in der
+Lücke das Signal Verdichter, Heizen, Warmwasser oder Abtauen ein/aus geändert hat,
+weil die Leistung dann nicht linear verläuft; eine solche Lücke und jede längere wird
+übersprungen, nicht hochgerechnet. Ein Abtauvorgang, der in einer Brücke beginnt,
+wird wie jeder Vorzeichenwechsel in Wärme und Verlust aufgeteilt. Überbrückte
+Fenster zählen nicht für den Vergleich mit dem Wärmemengenzähler. Die Diagnose zeigt
+überbrückte Zeit und Energie (`gaps.bridged_seconds_total`, `gaps.bridged_kwh_total`,
+`gaps.bridge_count`, `impact_kwh.bridged_gaps`). Durchfluss, Vorlauf und Rücklauf kommen
 meist als getrennte Zustandsänderungen und werden deshalb gesammelt und einmal pro
 Sekunde ausgewertet. Zusätzlich wird die Berechnung alle 30 s mit den letzten
 bekannten Werten ausgewertet, damit ein konstanter Messwert weiter integriert.
